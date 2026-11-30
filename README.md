@@ -94,6 +94,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 
 `backend/test/password.test.js` also needs no running stack. It checks that new hashes verify, that hashes made by the old bcryptjs library (existing accounts) still verify, that a malformed stored hash is refused, and that hashing does not block the server's event loop.
 
+`backend/test/beirut.test.js` also needs no running stack. It checks the chatbot's location detection: Beirut districts and verified neighbourhoods (Gemmayzeh, Mar Mikhael, Verdun) are recognised, everyday words such as "tyre", "chouf" and "aley" don't refuse a Beirut complaint, and real places outside Beirut (Jounieh, "in Tyre") are still refused.
+
 `backend/test/complaint-race.test.js` checks that simultaneous status changes resolve (or reject) a complaint only once and award or deduct points only once. It also checks that a failure part-way through rolls back the status, history, points and notifications together. **It changes data directly and creates a temporary database trigger, so it only runs on a throwaway database:** it is skipped unless `RACE_TEST_DB=disposable` is set, together with `RACE_DB_HOST`, `RACE_DB_PORT`, `RACE_DB_USER` (an account allowed to create triggers, e.g. root), `RACE_DB_PASSWORD` and `RACE_DB_NAME`, and it needs the demo data. Never point it at a database with real data.
 
 The tests make many deliberately failed logins, so running them several times within 15 minutes trips the login rate limit (`429`). Restart the backend (`docker compose restart backend`) to reset it.

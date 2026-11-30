@@ -409,6 +409,33 @@ test('chatbot: small talk, status lookup with privacy, problem -> offer -> submi
   assert.equal((await call('POST', '/chat', { body: { message: '' } })).status, 400);
 });
 
+// Town names that are also everyday words ("tyre", "chouf" = look, "aley" = on me) must not refuse a
+// Beirut complaint; real places outside Beirut are still refused. (Details: test/beirut.test.js)
+test('chatbot: Beirut complaints are not refused because of everyday words; outside places still are', async () => {
+  const OUTSIDE_RE = /only handles problems inside Beirut/;
+  const say = async (message) => {
+    const r = await call('POST', '/chat', { token: tok.rami, body: { message, lang: 'en' } });
+    assert.equal(r.status, 200, message);
+    return r.body;
+  };
+  for (const message of [
+    'My car tyre was destroyed in Achrafieh',
+    'chouf el zbele b ashrafiye',
+    'aley el may bel hamra',
+    'the sidewalk in Gemmayzeh is broken and dangerous',
+    'the streetlight is out in Mar Mikhael',
+    'garbage is piling up near Verdun street',
+    'the water is cut in Badaro since yesterday',
+    'big pothole in Tariq el Jdideh',
+  ]) {
+    const r = await say(message);
+    assert.notEqual(r.intent, 'outside_beirut', message);
+    assert.ok(!r.messages.some((m) => OUTSIDE_RE.test(m)), `refused as outside Beirut: ${message}`);
+  }
+  const jounieh = await say('pothole in Jounieh');
+  assert.ok(jounieh.messages.some((m) => OUTSIDE_RE.test(m)), 'Jounieh is still outside Beirut');
+});
+
 // ------------------------------------------------------------------ contact details + password reset
 test('public contact details come from one place (website + chatbot)', async () => {
   const m = await call('GET', '/municipality');
