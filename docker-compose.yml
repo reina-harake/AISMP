@@ -11,8 +11,10 @@ services:
       MYSQL_USER: ${DB_USER:-aismp}
       MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env (see .env.example)}
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
-    ports:
-      - "3307:3306"
+    # internal only: reachable as db:3306 from the other containers, not published on the host
+    # (for local tools use docker-compose.dev.yml, which binds it to 127.0.0.1:3307)
+    expose:
+      - "3306"
     volumes:
       - db_data:/var/lib/mysql
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
@@ -27,8 +29,9 @@ services:
     build: ./ml-service
     container_name: aismp-ml
     restart: unless-stopped
-    ports:
-      - "8000:8000"
+    # internal only: the backend calls http://ml-service:8000 (no authentication, so never public)
+    expose:
+      - "8000"
 
   backend:
     build: ./backend
@@ -61,15 +64,16 @@ services:
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
       ML_SERVICE_URL: http://ml-service:8000
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000,http://localhost:5173}
-      # password reset emails: link base + optional SMTP server (without SMTP_HOST the link is only logged)
+      # password reset emails: link base + optional SMTP server (without SMTP_HOST no email is sent)
       APP_URL: ${APP_URL:-http://localhost:3000}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-AISMP <no-reply@aismp.local>}
-    ports:
-      - "5000:5000"
+    # internal only: the website's nginx forwards /api to backend:5000
+    expose:
+      - "5000"
     volumes:
       - uploads:/app/uploads
 
@@ -79,6 +83,7 @@ services:
     restart: unless-stopped
     depends_on:
       - backend
+    # the only published port: the website, which also serves the API under /api
     ports:
       - "3000:80"
 

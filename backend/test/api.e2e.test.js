@@ -1,12 +1,13 @@
 /**
  * End-to-end API tests. Requires the stack running (API, ml-service) with the demo data
  * (NODE_ENV=development and SEED_DEMO=true in .env): the tests log in as the demo accounts.
- *   API_URL=http://localhost:5000 npm test
+ *   API_URL=http://localhost:3000 npm test     (through the website, which forwards /api)
+ *   API_URL=http://localhost:5000 npm test     (backend directly, needs docker-compose.dev.yml)
  */
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 
-const API = (process.env.API_URL || 'http://localhost:5000') + '/api';
+const API = (process.env.API_URL || 'http://localhost:3000') + '/api';
 const PW = 'Password123';
 const tok = {};
 

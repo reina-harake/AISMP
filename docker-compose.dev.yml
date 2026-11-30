@@ -1,0 +1,17 @@
+# Local development only. Publishes the internal services on THIS computer (127.0.0.1), so the
+# website can run with `npm run dev`, tests can call the API directly, and the AI test page and
+# database are reachable from local tools. Never used unless passed explicitly:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# Do not use this file on a server.
+services:
+  db:
+    ports:
+      - "127.0.0.1:3307:3306"
+  ml-service:
+    ports:
+      - "127.0.0.1:8000:8000"
+  backend:
+    ports:
+      - "127.0.0.1:5000:5000"

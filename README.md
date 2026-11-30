@@ -31,8 +31,15 @@ docker compose up --build
 The first build takes about 15 minutes (it trains the AI models inside the image). Later builds are cached: editing the API or the chatbot rules retrains nothing, and editing the chatbot's example phrases (`ml-service/training/intents_*.py`) retrains only the chatbot model. Then open:
 
 - **Website: http://localhost:3000**
-- API health: http://localhost:5000/api/health
-- AI service test page: http://localhost:8000/docs
+- API health: http://localhost:3000/api/health (the website forwards `/api` to the backend)
+
+Only the website is published. The database, AI service and backend are reachable only inside Docker's network. For local development, `docker-compose.dev.yml` also publishes them on **this computer only** (127.0.0.1), and they stay unreachable from other machines. Never use that file on a server:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+With it: backend http://localhost:5000/api/health, AI service test page http://localhost:8000/docs, MySQL on localhost:3307.
 
 Stop with Ctrl+C. Start again later with `docker compose up`.
 **Reset all data** (needed once after updating from an older version of this project, because the database schema changed): `docker compose down -v`, then `docker compose up --build`.
@@ -59,7 +66,7 @@ Each user's language is saved in their profile: the site opens in it and their n
 ### Developing the website without Docker
 
 ```bash
-docker compose up db ml-service backend     # everything except the website
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up db ml-service backend   # everything except the website
 cd frontend && npm install && npm run dev   # http://localhost:5173, /api is proxied to :5000
 ```
 
@@ -68,14 +75,16 @@ cd frontend && npm install && npm run dev   # http://localhost:5173, /api is pro
 With the stack running with the demo data (`NODE_ENV=development`, `SEED_DEMO=true`, and `DEV_SHOW_RESET_LINK=true` for the forgot-password test):
 
 ```bash
-cd backend && npm install && API_URL=http://localhost:5000 npm test
+cd backend && npm install && API_URL=http://localhost:3000 npm test
 ```
 
 No Node.js on your computer? Run them in a throwaway container instead (Windows Git Bash: prefix with `MSYS_NO_PATHCONV=1`):
 
 ```bash
-docker run --rm -e API_URL=http://host.docker.internal:5000 -v "$PWD/backend/test:/t:ro" -w /t node:22-alpine node --test api.e2e.test.js
+docker run --rm -e API_URL=http://host.docker.internal:3000 -v "$PWD/backend/test:/t:ro" -w /t node:22-alpine node --test api.e2e.test.js
 ```
+
+The tests go through the website (`:3000`, which forwards `/api`). With `docker-compose.dev.yml` you can also use `API_URL=http://localhost:5000` to call the backend directly.
 
 19 end-to-end tests: auth, the AI pipeline in all four languages, evidence uploads, role-based access, the full complaint workflow, document requests, admin, dashboards, notifications in each user's language, the chatbot (small talk, private status lookups, problem → offer → submission), the public contact details, and the forgot-password flow.
 
