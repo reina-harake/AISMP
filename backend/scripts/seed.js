@@ -6,7 +6,7 @@
  * 2. First admin: if no active admin exists and ADMIN_EMAIL + ADMIN_PASSWORD are set, creates one.
  *    Never changes an existing account. The password is never logged.
  */
-const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../src/services/password');
 const env = require('../src/config/env');
 const { query, pool, waitForDb } = require('../src/config/db');
 
@@ -87,14 +87,14 @@ async function bootstrapAdmin() {
     return;
   }
   await query("INSERT INTO users (name, email, password_hash, role, language) VALUES (?, ?, ?, 'admin', 'en')", [
-    name.length >= 2 ? name : 'Administrator', email, await bcrypt.hash(password, 12),
+    name.length >= 2 ? name : 'Administrator', email, await hashPassword(password),
   ]);
   console.log(`[seed] created the first admin account: ${email}`);
 }
 
 /** Demo accounts and sample complaints (SEED_DEMO=true, never in production). */
 async function seedDemo() {
-  const hash = await bcrypt.hash(PASSWORD, 12);
+  const hash = await hashPassword(PASSWORD);
 
   for (const s of STAFF) {
     const userId = await upsertUser(s, hash);

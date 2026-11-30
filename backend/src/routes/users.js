@@ -1,6 +1,6 @@
 /** "Manage Users" use case (admin only). */
 const router = require('express').Router();
-const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../services/password');
 const { z } = require('zod');
 const { query, transaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
@@ -70,7 +70,7 @@ router.post('/', validate(createSchema), asyncHandler(async (req, res) => {
     const d = await query('SELECT 1 FROM departments WHERE department_id = ?', [b.department_id]);
     if (!d[0]) throw badRequest('Department not found');
   }
-  const hash = await bcrypt.hash(b.password, 12);
+  const hash = await hashPassword(b.password);
   const userId = await transaction(async (db) => {
     const r = await db.query('INSERT INTO users (name, email, phone, password_hash, role, language) VALUES (?,?,?,?,?,?)', [
       b.name, b.email, b.phone ?? null, hash, b.role, b.language,

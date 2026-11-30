@@ -92,6 +92,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 
 `backend/test/session.test.js` also needs no running stack. It checks that a login token is refused when it predates the latest password change, reset or disable (an old or missing `token_version`), or when the account is disabled.
 
+`backend/test/password.test.js` also needs no running stack. It checks that new hashes verify, that hashes made by the old bcryptjs library (existing accounts) still verify, that a malformed stored hash is refused, and that hashing does not block the server's event loop.
+
 `backend/test/complaint-race.test.js` checks that simultaneous status changes resolve (or reject) a complaint only once and award or deduct points only once. It also checks that a failure part-way through rolls back the status, history, points and notifications together. **It changes data directly and creates a temporary database trigger, so it only runs on a throwaway database:** it is skipped unless `RACE_TEST_DB=disposable` is set, together with `RACE_DB_HOST`, `RACE_DB_PORT`, `RACE_DB_USER` (an account allowed to create triggers, e.g. root), `RACE_DB_PASSWORD` and `RACE_DB_NAME`, and it needs the demo data. Never point it at a database with real data.
 
 The tests make many deliberately failed logins, so running them several times within 15 minutes trips the login rate limit (`429`). Restart the backend (`docker compose restart backend`) to reset it.
@@ -253,7 +255,7 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 
 ## Security (proposal §3.8)
 
-bcrypt password hashing (cost 12), JWT sessions that end when the password is changed or reset, or the account is disabled (each token carries the user's `token_version`, which is checked on every request), role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
+bcrypt password hashing (cost 12, native `bcrypt` on a worker thread so logins don't stall other requests; older bcryptjs hashes verify unchanged), JWT sessions that end when the password is changed or reset, or the account is disabled (each token carries the user's `token_version`, which is checked on every request), role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
 
 Dependencies are checked with `npm audit` (in `backend/` and `frontend/`) and `pip-audit -r ml-service/requirements.txt`; all three reported no known vulnerabilities at the last update. After pulling dependency changes, rebuild the images: `docker compose up -d --build`.
 
