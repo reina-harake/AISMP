@@ -1,11 +1,17 @@
 /**
- * Seeds demo accounts and sample complaints. Safe to run repeatedly (skips existing rows).
- * Demo password for every account: Password123
+ * Runs before the API starts (see Dockerfile). Safe to run repeatedly (skips existing rows).
+ *
+ * 1. Demo data, ONLY when SEED_DEMO=true and NODE_ENV is not production: demo staff and citizen
+ *    accounts (password: Password123) and sample complaints. Ignored in production.
+ * 2. First admin: if no active admin exists and ADMIN_EMAIL + ADMIN_PASSWORD are set, creates one.
+ *    Never changes an existing account. The password is never logged.
  */
 const bcrypt = require('bcryptjs');
+const env = require('../src/config/env');
 const { query, pool, waitForDb } = require('../src/config/db');
 
-const PASSWORD = 'Password123';
+const PASSWORD = 'Password123';   // demo accounts only
+const SEED_DEMO = process.env.SEED_DEMO === 'true';
 
 const STAFF = [
   { name: 'Admin User', email: 'admin@aismp.lb', role: 'admin' },
@@ -53,8 +59,41 @@ async function upsertUser(u, hash) {
   return r.insertId;
 }
 
-(async () => {
-  await waitForDb();
+/** Creates the first admin from ADMIN_EMAIL / ADMIN_PASSWORD when the database has no active admin. */
+async function bootstrapAdmin() {
+  const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || '';
+  const name = (process.env.ADMIN_NAME || 'Administrator').trim().slice(0, 120);
+
+  const [{ n }] = await query("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = 1");
+  if (Number(n) > 0) {
+    if (email || password) console.log('[seed] an admin account already exists: ADMIN_EMAIL / ADMIN_PASSWORD are not used (you can remove them from .env)');
+    return;
+  }
+  if (!email || !password) {
+    console.warn('[seed] no admin account exists yet. Set ADMIN_EMAIL and ADMIN_PASSWORD in .env and restart the backend to create it.');
+    return;
+  }
+  // same rules as citizen registration (routes/auth.js), and never the public demo password
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190) throw new Error('ADMIN_EMAIL is not a valid email address');
+  if (password.length < 8 || password.length > 100 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    throw new Error('ADMIN_PASSWORD must be 8-100 characters and contain a letter and a number');
+  }
+  if (password === PASSWORD) throw new Error('ADMIN_PASSWORD must not be the public demo password');
+
+  const [existing] = await query('SELECT user_id FROM users WHERE email = ?', [email]);
+  if (existing) {
+    console.warn(`[seed] ADMIN_EMAIL ${email} already belongs to an account; it was NOT changed. Choose another email for the first admin.`);
+    return;
+  }
+  await query("INSERT INTO users (name, email, password_hash, role, language) VALUES (?, ?, ?, 'admin', 'en')", [
+    name.length >= 2 ? name : 'Administrator', email, await bcrypt.hash(password, 12),
+  ]);
+  console.log(`[seed] created the first admin account: ${email}`);
+}
+
+/** Demo accounts and sample complaints (SEED_DEMO=true, never in production). */
+async function seedDemo() {
   const hash = await bcrypt.hash(PASSWORD, 12);
 
   for (const s of STAFF) {
@@ -93,9 +132,19 @@ async function upsertUser(u, hash) {
     console.log(`[seed] inserted ${COMPLAINTS.length} sample complaints`);
   }
 
-  console.log(`[seed] done. Demo accounts (password: ${PASSWORD}):`);
+  console.log(`[seed] demo data ready. Demo accounts (password: ${PASSWORD}):`);
   console.log('  admin@aismp.lb | roads@ / electricity@ / water@ / waste@ / services@ / police@aismp.lb');
   console.log('  citizens: nour@ & rami@example.com (EN), layla@example.com (AR), claire@example.com (FR)');
+}
+
+(async () => {
+  await waitForDb();
+  if (SEED_DEMO && env.nodeEnv === 'production') {
+    console.warn('[seed] SEED_DEMO is ignored in production: demo accounts use a public password');
+  } else if (SEED_DEMO) {
+    await seedDemo();
+  }
+  await bootstrapAdmin();
   await pool.end();
 })().catch(async (err) => {
   console.error('[seed] failed:', err);

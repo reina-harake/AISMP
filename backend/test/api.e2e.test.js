@@ -1,5 +1,6 @@
 /**
- * End-to-end API tests. Requires the stack running (DB seeded, API, ml-service).
+ * End-to-end API tests. Requires the stack running (API, ml-service) with the demo data
+ * (NODE_ENV=development and SEED_DEMO=true in .env): the tests log in as the demo accounts.
  *   API_URL=http://localhost:5000 npm test
  */
 const { test, before } = require('node:test');

@@ -42,6 +42,12 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       # development only: show password reset links on screen when no SMTP server is set (ignored in production)
       DEV_SHOW_RESET_LINK: ${DEV_SHOW_RESET_LINK:-false}
+      # development only: demo accounts (password Password123) + sample complaints (ignored in production)
+      SEED_DEMO: ${SEED_DEMO:-false}
+      # first admin, created at startup only if no admin exists yet (never changes an existing account)
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrator}
       DB_HOST: db
       DB_PORT: 3306
       DB_NAME: ${DB_NAME:-aismp}

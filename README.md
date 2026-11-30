@@ -33,7 +33,13 @@ Stop with Ctrl+C. Start again later with `docker compose up`.
 **Reset all data** (needed once after updating from an older version of this project, because the database schema changed): `docker compose down -v`, then `docker compose up --build`.
 **Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db mysql -uaismp -paismp_pass aismp < database/migrations/006_password_resets.sql`.
 
-### Demo accounts (password `Password123`)
+### Accounts
+
+**First admin (any setup):** on a new database no account exists. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` (8+ characters with a letter and a number, never the demo password) and start the backend: it creates that admin once. While an admin exists, these values are ignored and never change an existing account, so you can remove `ADMIN_PASSWORD` from `.env` afterwards. More staff are created from **Staff & users**.
+
+**Demo data (local development only):** with `NODE_ENV=development` and `SEED_DEMO=true` in `.env`, the backend also creates the demo accounts below and 16 sample complaints. It is ignored in production, because these accounts use a public password. Turning it off later does not delete demo accounts that already exist.
+
+### Demo accounts (password `Password123`, only with `SEED_DEMO=true`)
 
 | Role | Email | Language |
 |---|---|---|
@@ -54,7 +60,7 @@ cd frontend && npm install && npm run dev   # http://localhost:5173, /api is pro
 
 ### Tests
 
-With the stack running:
+With the stack running with the demo data (`NODE_ENV=development`, `SEED_DEMO=true`, and `DEV_SHOW_RESET_LINK=true` for the forgot-password test):
 
 ```bash
 cd backend && npm install && API_URL=http://localhost:5000 npm test
