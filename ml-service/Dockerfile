@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --default-timeout=120 --retries=10 -r requirements.txt
 
 # Training is split into cached layers, slowest first, so a rebuild only redoes what changed:
 #   - editing the API or chatbot rules (main.py, smalltalk.py)       -> no retraining at all
