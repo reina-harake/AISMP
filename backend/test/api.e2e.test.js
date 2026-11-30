@@ -453,6 +453,66 @@ test('forgot password: one-time link, same answer for unknown emails', async (t)
   assert.equal((await call('POST', '/auth/login', { body: { email, password: 'Fresh12345' } })).status, 200);
 });
 
+// ------------------------------------------------------------------ sessions (token_version)
+
+test('sessions: changing the password ends all other sessions; this device gets a new token', async () => {
+  const email = `sess${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const deviceA = reg.body.token;
+  const deviceB = (await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).body.token;
+  assert.equal((await call('GET', '/auth/me', { token: deviceB })).status, 200);
+
+  const changed = await call('POST', '/auth/change-password', { token: deviceA, body: { current_password: 'abc12345', new_password: 'Newpass123' } });
+  assert.equal(changed.status, 200);
+  assert.ok(changed.body.token, 'a fresh token for the device that changed the password');
+
+  assert.equal((await call('GET', '/auth/me', { token: deviceA })).status, 401, 'old token of this device rejected');
+  assert.equal((await call('GET', '/auth/me', { token: deviceB })).status, 401, 'other device logged out');
+  assert.equal((await call('GET', '/complaints', { token: deviceB })).status, 401, 'on every protected route');
+  assert.equal((await call('GET', '/auth/me', { token: changed.body.token })).status, 200, 'new token works');
+
+  assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 401, 'old password refused');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'Newpass123' } });
+  assert.equal(fresh.status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200, 'new logins work normally');
+});
+
+test('sessions: a password reset ends existing sessions', async (t) => {
+  const email = `sessreset${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const forgot = await call('POST', '/auth/forgot-password', { body: { email } });
+  if (!forgot.body.dev_reset_link) {
+    t.skip('server does not return reset links (needs NODE_ENV=development and DEV_SHOW_RESET_LINK=true)');
+    return;
+  }
+  const token = new URL(forgot.body.dev_reset_link).searchParams.get('token');
+  assert.equal((await call('POST', '/auth/reset-password', { body: { token, password: 'Reset12345', password_confirm: 'Reset12345' } })).status, 200);
+
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 'session from before the reset rejected');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'Reset12345' } });
+  assert.equal(fresh.status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200);
+});
+
+test('sessions: a disabled user is rejected, and old sessions stay dead after re-enabling', async () => {
+  const email = `sessoff${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const id = reg.body.user.user_id;
+
+  assert.equal((await call('PATCH', `/users/${id}`, { token: tok.admin, body: { is_active: false } })).status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 'disabled: token rejected');
+  assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 403, 'disabled: cannot log in');
+
+  assert.equal((await call('PATCH', `/users/${id}`, { token: tok.admin, body: { is_active: true } })).status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 're-enabled: old token still rejected');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'abc12345' } });
+  assert.equal(fresh.status, 200, 're-enabled: can log in again');
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200);
+});
+
 // Through the website, nginx replaces X-Forwarded-For with the real connection address, so a visitor
 // can't get a fresh rate-limit allowance by sending a different fake header with each request.
 // (Per-visitor independence with different real IPs is covered by test/proxy.test.js.)

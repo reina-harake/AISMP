@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { api } from '../api';
+import { api, tokenStore } from '../api';
 import { useAuth } from '../auth';
 import { useI18n } from '../i18n';
 import { Empty, ErrorBox, Icon, Loading, PasswordInput, useLoad } from '../components/ui';
@@ -320,7 +320,9 @@ export function Profile() {
   const changePw = async (e) => {
     e.preventDefault(); setPwMsg(null); setPwError(null);
     try {
-      await api.post('/auth/change-password', pw);
+      // the new password ends all other sessions; keep this one with the fresh token
+      const r = await api.post('/auth/change-password', pw);
+      if (r?.token) tokenStore.set(r.token);
       setPw({ current_password: '', new_password: '' });
       setPwMsg(t('profile.pwDone'));
     } catch (err) { setPwError(err); }

@@ -151,10 +151,14 @@ router.post('/change-password', authenticate, validate(changePwSchema), asyncHan
   if (!(await bcrypt.compare(req.body.current_password, row.password_hash))) {
     throw new HttpError(400, 'Current password is incorrect');
   }
-  await query('UPDATE users SET password_hash = ? WHERE user_id = ?', [
-    await bcrypt.hash(req.body.new_password, 12), req.user.user_id,
-  ]);
-  res.json({ message: 'Password updated' });
+  const hash = await bcrypt.hash(req.body.new_password, 12);
+  // New password ends every existing session (token_version + 1); this device gets a fresh token
+  const tokenVersion = await transaction(async (db) => {
+    await db.query('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE user_id = ?', [hash, req.user.user_id]);
+    const [u] = await db.query('SELECT token_version FROM users WHERE user_id = ?', [req.user.user_id]);
+    return u.token_version;
+  });
+  res.json({ message: 'Password updated', token: signToken({ ...req.user, token_version: tokenVersion }) });
 }));
 
 // ------------------------------------------------------------------ forgot / reset password
@@ -216,7 +220,8 @@ router.post('/reset-password', authLimiter, validate(resetSchema), asyncHandler(
       [sha256(req.body.token)]
     );
     if (!row) return false;
-    await db.query('UPDATE users SET password_hash = ? WHERE user_id = ?', [hash, row.user_id]);
+    // token_version + 1: whoever was logged in with the old password is logged out everywhere
+    await db.query('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE user_id = ?', [hash, row.user_id]);
     await db.query('UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [row.user_id]);
     return true;
   });

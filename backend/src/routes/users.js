@@ -106,7 +106,11 @@ router.patch('/:id', validate(updateSchema), asyncHandler(async (req, res) => {
   if (id === req.user.user_id && req.body.is_active === false) throw badRequest('You cannot disable your own account');
 
   if (req.body.is_active !== undefined) {
-    await query('UPDATE users SET is_active = ? WHERE user_id = ?', [req.body.is_active ? 1 : 0, id]);
+    // disabling also ends existing sessions, so re-enabling the account later doesn't revive old tokens
+    await query(
+      'UPDATE users SET is_active = ?, token_version = token_version + IF(? = 0, 1, 0) WHERE user_id = ?',
+      [req.body.is_active ? 1 : 0, req.body.is_active ? 1 : 0, id]
+    );
   }
   if ((req.body.department_id || req.body.job_title !== undefined) && u.employee_id) {
     await query(

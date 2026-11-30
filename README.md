@@ -43,7 +43,7 @@ With it: backend http://localhost:5000/api/health, AI service test page http://l
 
 Stop with Ctrl+C. Start again later with `docker compose up`.
 **Reset all data** (needed once after updating from an older version of this project, because the database schema changed): `docker compose down -v`, then `docker compose up --build`.
-**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' < database/migrations/006_password_resets.sql` (the password is read inside the container, never typed on the command line).
+**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' < database/migrations/007_token_version.sql` (the password is read inside the container, never typed on the command line). The backend refuses to start until `007_token_version.sql` has been applied, and says so in its log.
 
 ### Accounts
 
@@ -89,6 +89,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 19 end-to-end tests: auth, the AI pipeline in all four languages, evidence uploads, role-based access, the full complaint workflow, document requests, admin, dashboards, notifications in each user's language, the chatbot (small talk, private status lookups, problem → offer → submission), the public contact details, and the forgot-password flow.
 
 `backend/test/proxy.test.js` needs no running stack (`cd backend && npm install && node --test test/proxy.test.js`). It checks that the client IP is taken only from the one trusted hop (nginx). It also checks that the login, forgot-password and chatbot limits apply per visitor and can't be bypassed with a spoofed `X-Forwarded-For` header.
+
+`backend/test/session.test.js` also needs no running stack. It checks that a login token is refused when it predates the latest password change, reset or disable (an old or missing `token_version`), or when the account is disabled.
 
 `backend/test/complaint-race.test.js` checks that simultaneous status changes resolve (or reject) a complaint only once and award or deduct points only once. It also checks that a failure part-way through rolls back the status, history, points and notifications together. **It changes data directly and creates a temporary database trigger, so it only runs on a throwaway database:** it is skipped unless `RACE_TEST_DB=disposable` is set, together with `RACE_DB_HOST`, `RACE_DB_PORT`, `RACE_DB_USER` (an account allowed to create triggers, e.g. root), `RACE_DB_PASSWORD` and `RACE_DB_NAME`, and it needs the demo data. Never point it at a database with real data.
 
@@ -222,7 +224,7 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 | POST | /auth/register | public | Citizen sign-up (`language`: en / ar / fr) |
 | POST | /auth/login | public | Get JWT |
 | GET / PATCH | /auth/me | any | Current user / update name, phone, language |
-| POST | /auth/change-password | any | Change password |
+| POST | /auth/change-password | any | Change password. Ends all other sessions and returns a new `token` for this one |
 | POST | /auth/forgot-password | public | `{ email }`: emails a one-time reset link (same answer for unknown emails) |
 | POST | /auth/reset-password | public | `{ token, password, password_confirm }`: set a new password from the link |
 | GET | /municipality | public | Contact details (address, phone, map link, opening hours) |
@@ -251,7 +253,7 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 
 ## Security (proposal §3.8)
 
-bcrypt password hashing (cost 12), JWT sessions, role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
+bcrypt password hashing (cost 12), JWT sessions that end when the password is changed or reset, or the account is disabled (each token carries the user's `token_version`, which is checked on every request), role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
 
 ## Database
 
