@@ -1,6 +1,7 @@
 /**
- * Complaint status changes under concurrency: a complaint is resolved (or rejected as invalid) once,
- * and points, history and notifications stay consistent, also when the transaction fails.
+ * Complaint status changes and department moves under concurrency: a complaint is resolved (or rejected
+ * as invalid) once, a move never leaves it "assigned" to nobody, and points, history and notifications stay
+ * consistent, also when the transaction fails.
  *
  * DISPOSABLE DATABASE ONLY. These tests change data directly and create a temporary trigger, so they
  * are skipped unless RACE_TEST_DB=disposable. Needs a stack with the demo data (SEED_DEMO=true) and a
@@ -20,6 +21,7 @@ const PARALLEL = 10;
 let db;
 const tok = {};
 const triggers = [];
+let savedPoints = [];   // the demo citizens' points, restored afterwards (the tests set and change them directly)
 
 async function call(method, path, { token, body } = {}) {
   const headers = { 'Content-Type': 'application/json' };
@@ -74,11 +76,15 @@ before(async () => {
     tok[k] = (await call('POST', '/auth/login', { body: { email, password: 'Password123' } })).body.token;
     assert.ok(tok[k], `demo login ${email} (needs SEED_DEMO=true)`);
   }
+  [savedPoints] = await db.query("SELECT user_id, points FROM users WHERE email IN ('nour@example.com', 'rami@example.com')");
 });
 
 after(async () => {
   if (!db) return;
   for (const name of triggers) await db.query(`DROP TRIGGER IF EXISTS \`${name}\``);
+  // otherwise a citizen can end up a "trusted" reporter (100+ points) and later runs of the API tests see
+  // their new complaints skip the "submitted" step
+  for (const u of savedPoints) await db.query('UPDATE users SET points = ? WHERE user_id = ?', [u.points, u.user_id]);
   await db.end();
 });
 
@@ -161,4 +167,104 @@ test('a failure inside the transaction leaves status, history, points and notifi
   assert.equal(s1.points - s0.points, 10);
   assert.equal(s1.resolved, 1);
   assert.equal(s1.notes - s0.notes, 1);
+});
+
+// ------------------------------------------------------------------ moving a complaint to another department
+
+const department = async (category) => (await call('GET', '/departments', { token: tok.admin })).body.items.find((d) => d.category === category);
+
+/** A new water complaint assigned to the first water employee; returns it with that employee's login. */
+async function assignedComplaint() {
+  const created = await call('POST', '/complaints', {
+    token: tok.nour,
+    body: { title: 'Race test water leak', description: 'A water pipe burst and the street is flooded since this morning.', area: 'Mazraa' },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const c = created.body.complaint;
+  const emp = (await call('GET', `/departments/${c.department_id}/employees`, { token: tok.admin })).body.items[0];
+  assert.equal((await call('PATCH', `/complaints/${c.complaint_id}/assign`, { token: tok.admin, body: { employee_id: emp.employee_id } })).status, 200);
+  const empToken = (await call('POST', '/auth/login', { body: { email: emp.email, password: 'Password123' } })).body.token;
+  return { c, emp, empToken };
+}
+
+/** Department, assignee, status, history and citizen notifications of a complaint. */
+async function moveSnapshot(c) {
+  const row = await one('SELECT department_id, assigned_employee_id, status FROM complaints WHERE complaint_id = ?', [c.complaint_id]);
+  const { moves } = await one("SELECT COUNT(*) AS moves FROM complaint_status_history WHERE complaint_id = ? AND note = '@department'", [c.complaint_id]);
+  const { history } = await one('SELECT COUNT(*) AS history FROM complaint_status_history WHERE complaint_id = ?', [c.complaint_id]);
+  const last = await one('SELECT status FROM complaint_status_history WHERE complaint_id = ? ORDER BY status_id DESC LIMIT 1', [c.complaint_id]);
+  const { notes } = await one('SELECT COUNT(*) AS notes FROM notifications WHERE user_id = ? AND link = ?', [c.citizen_id, `/complaints/${c.complaint_id}`]);
+  const { movedNotes } = await one("SELECT COUNT(*) AS movedNotes FROM notifications WHERE user_id = ? AND link = ? AND message LIKE '%was moved to%'",
+    [c.citizen_id, `/complaints/${c.complaint_id}`]);
+  return { ...row, moves: Number(moves), history: Number(history), lastStatus: last.status, notes: Number(notes), movedNotes: Number(movedNotes) };
+}
+
+test(`${PARALLEL} simultaneous moves to two departments: every move recorded and notified once, state consistent`, { skip: SKIP }, async () => {
+  const { c } = await assignedComplaint();
+  // (not the roads department: the API tests expect it to hold only road complaints)
+  const [a, b] = [await department('electricity'), await department('waste')];
+  const results = await parallel(PARALLEL, (i) => call('PATCH', `/complaints/${c.complaint_id}/assign`, {
+    token: tok.admin, body: { department_id: (i % 2 ? a : b).department_id },
+  }));
+  const s = await moveSnapshot(c);
+
+  assert.ok(results.every((r) => r.status === 200), `moves are applied one after the other (got ${statuses(results)})`);
+  assert.ok([a.department_id, b.department_id].includes(s.department_id));
+  assert.equal(s.assigned_employee_id, null);
+  assert.equal(s.status, 'under_review', 'never "assigned" with nobody assigned');
+  assert.ok(s.moves >= 1 && s.moves <= PARALLEL, `${s.moves} moves recorded`);
+  assert.equal(s.movedNotes, s.moves, 'one citizen notification per recorded move');
+  assert.equal(s.lastStatus, s.status, 'history ends with the current status');
+});
+
+test('a move and the assignee starting work at the same time: one consistent order, no lost update', { skip: SKIP }, async () => {
+  const target = await department('electricity');
+  const seen = new Set();
+  for (let round = 0; round < 6; round++) {
+    const { c, empToken } = await assignedComplaint();
+    const [move, work] = await Promise.all([
+      call('PATCH', `/complaints/${c.complaint_id}/assign`, { token: tok.admin, body: { department_id: target.department_id } }),
+      call('PATCH', `/complaints/${c.complaint_id}/status`, { token: empToken, body: { status: 'in_progress' } }),
+    ]);
+    const s = await moveSnapshot(c);
+    assert.equal(move.status, 200, JSON.stringify(move.body));
+    assert.equal(s.department_id, target.department_id);
+    assert.equal(s.assigned_employee_id, null);
+    assert.equal(s.moves, 1);
+    assert.equal(s.lastStatus, s.status, 'history ends with the current status');
+    if (work.status === 200) {
+      // the employee started first: the move keeps "in progress" (no status overwritten by a stale copy)
+      seen.add('work first');
+      assert.equal(s.status, 'in_progress');
+      assert.equal(Number((await one("SELECT COUNT(*) AS n FROM complaint_status_history WHERE complaint_id = ? AND status = 'in_progress' AND note IS NULL", [c.complaint_id])).n), 1);
+    } else {
+      // the move came first: the former assignee no longer has access to it
+      seen.add('move first');
+      assert.equal(work.status, 404, JSON.stringify(work.body));
+      assert.equal(s.status, 'under_review');
+    }
+  }
+  assert.ok(seen.size >= 1, [...seen].join(', '));
+});
+
+test('a failure inside the move transaction leaves department, assignee, status, history and notifications unchanged', { skip: SKIP }, async () => {
+  const { c } = await assignedComplaint();
+  const target = await department('electricity');
+  const link = `/complaints/${c.complaint_id}`;
+  // fail the citizen's "moved" notification, the last write after the update and the history entry
+  const name = `race_test_move_fail_${c.complaint_id}`;
+  triggers.push(name);
+  await db.query(`CREATE TRIGGER \`${name}\` BEFORE INSERT ON notifications FOR EACH ROW
+    BEGIN IF NEW.link = '${link}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'race test: simulated failure'; END IF; END`);
+  const s0 = await moveSnapshot(c);
+
+  const failed = await call('PATCH', `/complaints/${c.complaint_id}/assign`, { token: tok.admin, body: { department_id: target.department_id } });
+  assert.equal(failed.status, 500, JSON.stringify(failed.body));
+  assert.deepEqual(await moveSnapshot(c), s0, 'nothing was written');
+
+  await db.query(`DROP TRIGGER \`${name}\``);
+  const retry = await call('PATCH', `/complaints/${c.complaint_id}/assign`, { token: tok.admin, body: { department_id: target.department_id } });
+  assert.equal(retry.status, 200);
+  const s1 = await moveSnapshot(c);
+  assert.deepEqual([s1.department_id, s1.assigned_employee_id, s1.status, s1.moves, s1.movedNotes], [target.department_id, null, 'under_review', 1, 1]);
 });
