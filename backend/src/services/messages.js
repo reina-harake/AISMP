@@ -125,6 +125,15 @@ const TEMPLATES = {
     ar: (p) => `تم إسناد شكواك رقم ${p.id} إلى فريق من البلدية.`,
     fr: (p) => `Votre plainte n°${p.id} a été confiée à une équipe municipale.`,
   },
+  // p: { id, category, name } of the new department (built-in teams are named by category), p.status: new status
+  complaint_moved: {
+    en: (p) => `Your complaint #${p.id} was moved to the ${p.category ? L('dept', p.category, 'en') : p.name} team.`
+      + (p.status === 'under_review' ? ' It is now "under review" there and will be assigned again.' : ''),
+    ar: (p) => `تم نقل شكواك رقم ${p.id} إلى فريق ${p.category ? L('dept', p.category, 'ar') : p.name}.`
+      + (p.status === 'under_review' ? ' صارت "قيد المراجعة" عندهم ورح تنسند من جديد.' : ''),
+    fr: (p) => `Votre plainte n°${p.id} a été transférée à l’équipe ${p.category ? L('dept', p.category, 'fr') : p.name}.`
+      + (p.status === 'under_review' ? ' Elle est maintenant « en cours d’examen » et sera de nouveau assignée.' : ''),
+  },
   request_received: {
     en: (p) => `Your ${L('request_type', p.type, 'en')} request #${p.id} was received.`,
     ar: (p) => `تم استلام طلب ${L('request_type', p.type, 'ar')} رقم ${p.id}.`,

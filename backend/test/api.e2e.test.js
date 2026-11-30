@@ -1,11 +1,13 @@
 /**
- * End-to-end API tests. Requires the stack running (DB seeded, API, ml-service).
- *   API_URL=http://localhost:5000 npm test
+ * End-to-end API tests. Requires the stack running (API, ml-service) with the demo data
+ * (NODE_ENV=development and SEED_DEMO=true in .env): the tests log in as the demo accounts.
+ *   API_URL=http://localhost:3000 npm test     (through the website, which forwards /api)
+ *   API_URL=http://localhost:5000 npm test     (backend directly, needs docker-compose.dev.yml)
  */
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 
-const API = (process.env.API_URL || 'http://localhost:5000') + '/api';
+const API = (process.env.API_URL || 'http://localhost:3000') + '/api';
 const PW = 'Password123';
 const tok = {};
 
@@ -407,6 +409,237 @@ test('chatbot: small talk, status lookup with privacy, problem -> offer -> submi
   assert.equal((await call('POST', '/chat', { body: { message: '' } })).status, 400);
 });
 
+// Town names that are also everyday words ("tyre", "chouf" = look, "aley" = on me) must not refuse a
+// Beirut complaint; real places outside Beirut are still refused. (Details: test/beirut.test.js)
+test('chatbot: Beirut complaints are not refused because of everyday words; outside places still are', async () => {
+  const OUTSIDE_RE = /only handles problems inside Beirut/;
+  const say = async (message) => {
+    const r = await call('POST', '/chat', { token: tok.rami, body: { message, lang: 'en' } });
+    assert.equal(r.status, 200, message);
+    return r.body;
+  };
+  for (const message of [
+    'My car tyre was destroyed in Achrafieh',
+    'chouf el zbele b ashrafiye',
+    'aley el may bel hamra',
+    'the sidewalk in Gemmayzeh is broken and dangerous',
+    'the streetlight is out in Mar Mikhael',
+    'garbage is piling up near Verdun street',
+    'the water is cut in Badaro since yesterday',
+    'big pothole in Tariq el Jdideh',
+  ]) {
+    const r = await say(message);
+    assert.notEqual(r.intent, 'outside_beirut', message);
+    assert.ok(!r.messages.some((m) => OUTSIDE_RE.test(m)), `refused as outside Beirut: ${message}`);
+  }
+  const jounieh = await say('pothole in Jounieh');
+  assert.ok(jounieh.messages.some((m) => OUTSIDE_RE.test(m)), 'Jounieh is still outside Beirut');
+});
+
+// ------------------------------------------------------------------ meaningless text, small talk, review routing
+const fileComplaint = (token, text, extra = {}) => call('POST', '/complaints', {
+  token, body: { title: text.slice(0, 200), description: text, area: 'Achrafieh', ...extra },
+});
+
+test('complaints: meaningless text and small talk are refused with a clear message, nothing is saved', async () => {
+  const count = async () => (await call('GET', '/complaints', { token: tok.rami })).body.total;
+  const before = await count();
+  for (const text of [
+    'asdkjh qwe zxcmn', 'aaaaaaaaaaaa', '12345 67890', 'test test test test', 'qwertyuiop asdfghjkl', 'fjdksla fjdksla',
+    'hhhhhhh jjjjjj', 'lorem ipsum dolor sit amet', 'blah blah blah blah',
+    'I love Beirut', 'hello how are you', 'good morning everyone', 'thank you very much', 'what a beautiful day today', 'who are you',
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 400, `should be refused: ${text}`);
+    assert.equal(r.body.error, 'Validation failed');
+    const d = r.body.details?.[0];
+    assert.equal(d?.field, 'description', text);
+    assert.match(d.message, /describe the problem in words|does not look like a problem report/, text);
+  }
+  assert.equal(await count(), before, 'no complaint was created');
+
+  // the message is in the citizen's language
+  const layla = (await call('POST', '/auth/login', { body: { email: 'layla@example.com', password: 'Password123' } })).body.token;
+  const ar = await fileComplaint(layla, 'aaaaaaaaaaaa');
+  assert.equal(ar.status, 400);
+  assert.match(ar.body.details[0].message, /اكتب المشكلة/);
+
+  // the chatbot refuses the same texts instead of filing them
+  const chat = await call('POST', '/chat', { token: tok.rami, body: { action: 'submit_complaint', text: 'thank you very much', area: 'Achrafieh', lang: 'en' } });
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.intent, 'not_a_complaint');
+  assert.match(chat.body.messages[0], /does not look like a problem report/);
+});
+
+test('complaints: real complaints in every category are accepted and routed (en / ar / arabizi)', async () => {
+  for (const [text, category] of [
+    ['Big pothole on the main road near the school', 'road_damage'],
+    ['fi jora kbire bel tari2 2eddem el madrase', 'road_damage'],
+    ['The street light in front of my house has been off for a week', 'street_lighting'],
+    ['الكهربا مقطوعة من مبارح بكل البناية', 'electricity'],
+    ['Water pipe burst and it is flooding the street', 'water'],
+    ['الزبالة مكدسة من اسبوع وما حدا شالها', 'waste'],
+    ['Loud music every night from the pub until 3am', 'noise'],
+    ['Someone is building an extra floor without a permit', 'illegal_construction'],
+    ['Cars parked on the sidewalk blocking wheelchairs', 'parking'],
+    ['Stray dogs attacking children near the park', 'stray_animals'],
+    ['The public garden benches are broken', 'public_spaces'],
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, `${text}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.complaint.category, category, text);
+  }
+});
+
+test('complaints: gas and unsure complaints are accepted and sent to General Services for review', async () => {
+  for (const text of [
+    'Gas leak smell in the building', 'There is a strong smell of gas in our street',
+    'ريحة غاز قوية بالبناية', 'fi ri7et ghaz 2awiye bel binaye', "Fuite de gaz dans l'immeuble",
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, text);
+    const c = r.body.complaint;
+    assert.equal(c.category, 'other', `${text}: not routed to an unrelated team`);
+    assert.ok(['high', 'critical'].includes(c.priority), `${text}: a gas leak is urgent (got ${c.priority})`);
+    assert.equal(r.body.ai.classification.review_reason, 'gas');
+    const d = await call('GET', `/complaints/${c.complaint_id}`, { token: tok.rami });
+    assert.equal(d.body.complaint.department_category, 'other', 'General Services');
+  }
+  // real complaints the model is unsure about (held-out examples it misclassifies): accepted, a person decides
+  for (const text of ['sakkaro el darj el 3am w 3emlouh parking ilon, mamnou3', 'fi jerdhen? la2 sraser bel binaye kella, baddna rash']) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, `${text} must not be refused`);
+    assert.equal(r.body.complaint.category, 'other', text);
+    assert.equal(r.body.complaint.category_source, 'ai');
+  }
+});
+
+// ------------------------------------------------------------------ moving a complaint to another department
+test('reassignment: moving an assigned complaint to another department clears the assignee, records it and tells the citizen', async () => {
+  const depts = (await call('GET', '/departments', { token: tok.admin })).body.items;
+  const deptOf = (category) => depts.find((d) => d.category === category);
+  const firstEmployee = async (deptId) => (await call('GET', `/departments/${deptId}/employees`, { token: tok.admin })).body.items[0];
+  const roadsEmp = await firstEmployee(deptOf('road_damage').department_id);
+  const water = deptOf('water');
+  const waterEmp = await firstEmployee(water.department_id);
+  assert.ok(roadsEmp && waterEmp, 'demo data has roads and water staff');
+
+  // 1. a road complaint, assigned to the roads employee
+  const created = await fileComplaint(tok.nour, 'Big pothole on the main road near the school, cars keep hitting it');
+  assert.equal(created.status, 201);
+  const id = created.body.complaint.complaint_id;
+  const a = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: roadsEmp.employee_id } });
+  assert.equal(a.body.complaint.status, 'assigned');
+  assert.equal(a.body.complaint.assigned_employee_id, roadsEmp.employee_id);
+  assert.equal((await call('GET', `/complaints/${id}`, { token: tok.roads })).status, 200, 'the assignee sees it');
+  const notesBefore = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`).length;
+
+  // 2. the admin moves it to the water department without choosing an employee
+  const moved = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { department_id: water.department_id } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.complaint.department_id, water.department_id);
+  assert.equal(moved.body.complaint.assigned_employee_id, null, 'old assignee cleared');
+  assert.equal(moved.body.complaint.status, 'under_review', 'back to review: nobody is assigned any more');
+
+  // 3. history and the citizen's notification
+  const d = await call('GET', `/complaints/${id}`, { token: tok.nour });
+  const last = d.body.history.at(-1);
+  assert.deepEqual([last.status, last.note], ['under_review', '@department']);
+  assert.equal(d.body.complaint.department_category, 'water');
+  const notes = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`);
+  assert.equal(notes.length - notesBefore, 1, 'exactly one notification for the move');
+  assert.match(notes[0].message, new RegExp(`#${id} was moved to the Water & Sewage team.*under review`));
+
+  // 4. the old assignee (other department) no longer sees it; the new department does and can take it
+  assert.equal((await call('GET', `/complaints/${id}`, { token: tok.roads })).status, 404);
+  const tokWater = await login('water@aismp.lb');
+  const queue = await call('GET', '/complaints?status=under_review&limit=100', { token: tokWater });
+  assert.ok(queue.body.items.some((c) => c.complaint_id === id), 'in the new department\'s queue');
+  const take = await call('PATCH', `/complaints/${id}/status`, { token: tokWater, body: { status: 'assigned' } });
+  assert.equal(take.status, 200, JSON.stringify(take.body));
+  assert.equal(take.body.complaint.assigned_employee_id, waterEmp.employee_id, 'self-assigned in the new department');
+  // ... and the admin can also assign it to someone in the new department
+  const again = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: waterEmp.employee_id, note: 'Water team lead' } });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.complaint.status, 'assigned');
+});
+
+test('reassignment: moving with an employee, an admin note, or after work started keeps the workflow consistent', async () => {
+  const depts = (await call('GET', '/departments', { token: tok.admin })).body.items;
+  const deptOf = (category) => depts.find((d) => d.category === category);
+  const elecEmp = (await call('GET', `/departments/${deptOf('electricity').department_id}/employees`, { token: tok.admin })).body.items[0];
+
+  // moving straight to an employee of another department: one @department and one @assigned entry
+  const c1 = (await fileComplaint(tok.nour, 'Big pothole on the main road near the school, cars keep hitting it')).body.complaint;
+  const m1 = await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.admin, body: { employee_id: elecEmp.employee_id } });
+  assert.equal(m1.status, 200);
+  assert.deepEqual([m1.body.complaint.status, m1.body.complaint.assigned_employee_id], ['assigned', elecEmp.employee_id]);
+  const h1 = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.slice(-2).map((h) => h.note);
+  assert.deepEqual(h1, ['@department', `@assigned:${elecEmp.name}`]);
+
+  // an admin note replaces the code (here on a complaint in progress, which also goes back to review)
+  assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/status`, { token: tok.elec, body: { status: 'in_progress' } })).status, 200);
+  const m2 = await call('PATCH', `/complaints/${c1.complaint_id}/assign`, {
+    token: tok.admin, body: { department_id: deptOf('road_damage').department_id, note: 'This is a road problem after all' },
+  });
+  assert.equal(m2.status, 200);
+  assert.deepEqual([m2.body.complaint.status, m2.body.complaint.assigned_employee_id], ['under_review', null]);
+  const h2 = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.at(-1);
+  assert.deepEqual([h2.status, h2.note], ['under_review', 'This is a road problem after all']);
+
+  // same department, no employee: nothing changes, nothing is recorded
+  const histLen = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.length;
+  assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.admin, body: { department_id: deptOf('road_damage').department_id } })).status, 200);
+  assert.equal((await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.length, histLen);
+
+  // permissions unchanged: only admins move complaints; finished complaints can't be moved
+  // (an ordinary rejection: no points change, so repeated test runs don't make the citizen a trusted reporter)
+  assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.roads, body: { department_id: deptOf('water').department_id } })).status, 403);
+  assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/status`, { token: tok.roads, body: { status: 'rejected', note: 'Test: duplicate' } })).status, 200);
+  assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.admin, body: { department_id: deptOf('water').department_id } })).status, 400);
+});
+
+test('reassignment: an unassigned move of a complaint in progress sends it back to review in the new department', async () => {
+  const depts = (await call('GET', '/departments', { token: tok.admin })).body.items;
+  const deptOf = (category) => depts.find((d) => d.category === category);
+  const firstEmployee = async (category) => (await call('GET', `/departments/${deptOf(category).department_id}/employees`, { token: tok.admin })).body.items[0];
+  const [roadsEmp, waterEmp] = [await firstEmployee('road_damage'), await firstEmployee('water')];
+  const water = deptOf('water');
+  const tokWater = await login('water@aismp.lb');
+
+  // assigned to the roads employee, who starts working on it
+  const id = (await fileComplaint(tok.nour, 'Big pothole on the main road near the school, cars keep hitting it')).body.complaint.complaint_id;
+  assert.equal((await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: roadsEmp.employee_id } })).status, 200);
+  const started = await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'in_progress' } });
+  assert.equal(started.body.complaint.status, 'in_progress');
+  const notesBefore = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`).length;
+
+  // moved to water without choosing an employee
+  const moved = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { department_id: water.department_id } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(
+    [moved.body.complaint.department_id, moved.body.complaint.assigned_employee_id, moved.body.complaint.status],
+    [water.department_id, null, 'under_review'],
+  );
+  const d = await call('GET', `/complaints/${id}`, { token: tok.nour });
+  assert.deepEqual(d.body.history.slice(-2).map((h) => [h.status, h.note]), [['in_progress', null], ['under_review', '@department']]);
+  const notes = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`);
+  assert.equal(notes.length - notesBefore, 1, 'one notification for the move');
+  assert.match(notes[0].message, /moved to the Water & Sewage team.*under review/);
+
+  // the former assignee loses access; the new department takes it and starts again through the normal workflow
+  assert.equal((await call('GET', `/complaints/${id}`, { token: tok.roads })).status, 404);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'resolved' } })).status, 404);
+  const take = await call('PATCH', `/complaints/${id}/status`, { token: tokWater, body: { status: 'assigned' } });
+  assert.deepEqual([take.status, take.body.complaint?.assigned_employee_id], [200, waterEmp.employee_id]);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tokWater, body: { status: 'in_progress' } })).status, 200);
+
+  // with an employee chosen in the new department, a complaint in progress is assigned as before (status kept)
+  const withEmp = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: roadsEmp.employee_id } });
+  assert.deepEqual([withEmp.body.complaint.status, withEmp.body.complaint.assigned_employee_id], ['in_progress', roadsEmp.employee_id]);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'rejected', note: 'Test: duplicate' } })).status, 200);
+});
+
 // ------------------------------------------------------------------ contact details + password reset
 test('public contact details come from one place (website + chatbot)', async () => {
   const m = await call('GET', '/municipality');
@@ -421,8 +654,10 @@ test('public contact details come from one place (website + chatbot)', async () 
   assert.ok(bot.body.buttons.some((b) => b.href === `tel:${m.body.phone_intl}`));
 });
 
-// Runs against a development server without SMTP, which returns the link (dev_reset_link) instead of emailing it.
-test('forgot password: one-time link, same answer for unknown emails', async () => {
+// The full flow needs the link: it runs against a development server without SMTP and with
+// DEV_SHOW_RESET_LINK=true, which returns the link (dev_reset_link) instead of emailing it.
+// Against any other server the link is (correctly) never returned and the rest of the test is skipped.
+test('forgot password: one-time link, same answer for unknown emails', async (t) => {
   const email = `reset${Date.now()}@example.com`;
   assert.equal((await call('POST', '/auth/register', { form: regForm(person(email)) })).status, 201);
 
@@ -430,6 +665,11 @@ test('forgot password: one-time link, same answer for unknown emails', async () 
   const known = await call('POST', '/auth/forgot-password', { body: { email } });
   assert.equal(unknown.status, 200);
   assert.equal(known.body.message, unknown.body.message, 'no hint whether the account exists');
+  assert.equal(unknown.body.dev_reset_link, undefined, 'never a link for an unknown email');
+  if (!known.body.dev_reset_link) {
+    t.skip('server does not return reset links (production, SMTP configured, or DEV_SHOW_RESET_LINK off)');
+    return;
+  }
   const token = new URL(known.body.dev_reset_link).searchParams.get('token');
   assert.match(token, /^[a-f0-9]{64}$/);
 
@@ -442,4 +682,86 @@ test('forgot password: one-time link, same answer for unknown emails', async () 
 
   assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 401);
   assert.equal((await call('POST', '/auth/login', { body: { email, password: 'Fresh12345' } })).status, 200);
+});
+
+// ------------------------------------------------------------------ sessions (token_version)
+
+test('sessions: changing the password ends all other sessions; this device gets a new token', async () => {
+  const email = `sess${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const deviceA = reg.body.token;
+  const deviceB = (await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).body.token;
+  assert.equal((await call('GET', '/auth/me', { token: deviceB })).status, 200);
+
+  const changed = await call('POST', '/auth/change-password', { token: deviceA, body: { current_password: 'abc12345', new_password: 'Newpass123' } });
+  assert.equal(changed.status, 200);
+  assert.ok(changed.body.token, 'a fresh token for the device that changed the password');
+
+  assert.equal((await call('GET', '/auth/me', { token: deviceA })).status, 401, 'old token of this device rejected');
+  assert.equal((await call('GET', '/auth/me', { token: deviceB })).status, 401, 'other device logged out');
+  assert.equal((await call('GET', '/complaints', { token: deviceB })).status, 401, 'on every protected route');
+  assert.equal((await call('GET', '/auth/me', { token: changed.body.token })).status, 200, 'new token works');
+
+  assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 401, 'old password refused');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'Newpass123' } });
+  assert.equal(fresh.status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200, 'new logins work normally');
+});
+
+test('sessions: a password reset ends existing sessions', async (t) => {
+  const email = `sessreset${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const forgot = await call('POST', '/auth/forgot-password', { body: { email } });
+  if (!forgot.body.dev_reset_link) {
+    t.skip('server does not return reset links (needs NODE_ENV=development and DEV_SHOW_RESET_LINK=true)');
+    return;
+  }
+  const token = new URL(forgot.body.dev_reset_link).searchParams.get('token');
+  assert.equal((await call('POST', '/auth/reset-password', { body: { token, password: 'Reset12345', password_confirm: 'Reset12345' } })).status, 200);
+
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 'session from before the reset rejected');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'Reset12345' } });
+  assert.equal(fresh.status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200);
+});
+
+test('sessions: a disabled user is rejected, and old sessions stay dead after re-enabling', async () => {
+  const email = `sessoff${Date.now()}@example.com`;
+  const reg = await call('POST', '/auth/register', { form: regForm(person(email)) });
+  assert.equal(reg.status, 201);
+  const id = reg.body.user.user_id;
+
+  assert.equal((await call('PATCH', `/users/${id}`, { token: tok.admin, body: { is_active: false } })).status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 'disabled: token rejected');
+  assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 403, 'disabled: cannot log in');
+
+  assert.equal((await call('PATCH', `/users/${id}`, { token: tok.admin, body: { is_active: true } })).status, 200);
+  assert.equal((await call('GET', '/auth/me', { token: reg.body.token })).status, 401, 're-enabled: old token still rejected');
+  const fresh = await call('POST', '/auth/login', { body: { email, password: 'abc12345' } });
+  assert.equal(fresh.status, 200, 're-enabled: can log in again');
+  assert.equal((await call('GET', '/auth/me', { token: fresh.body.token })).status, 200);
+});
+
+// Through the website, nginx replaces X-Forwarded-For with the real connection address, so a visitor
+// can't get a fresh rate-limit allowance by sending a different fake header with each request.
+// (Per-visitor independence with different real IPs is covered by test/proxy.test.js.)
+test('rate limits: spoofed X-Forwarded-For does not give a new allowance (through nginx)', async (t) => {
+  const chat = async (fakeIp) => {
+    // invalid message: rejected after the rate limiter, so it costs 1 of the 40/min and no AI work
+    const res = await fetch(`${API}/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': fakeIp }, body: '{}',
+    });
+    await res.arrayBuffer();
+    return { server: res.headers.get('server') || '', remaining: Number((res.headers.get('ratelimit') || '').match(/remaining=(\d+)/)?.[1]) };
+  };
+  const first = await chat('203.0.113.1');
+  if (!/nginx/i.test(first.server)) {
+    t.skip('API_URL points at the backend directly (dev ports): spoofing protection is nginx\'s job');
+    return;
+  }
+  const second = await chat('203.0.113.2');
+  assert.ok(Number.isInteger(first.remaining), 'rate limit headers present');
+  assert.equal(second.remaining, first.remaining - 1, 'both requests counted against the same visitor');
 });

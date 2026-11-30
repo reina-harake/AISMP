@@ -72,6 +72,16 @@ async function intent(text) {
   }
 }
 
+/** Complaint screening signals (see ml-service /screen); null if the AI service is unreachable. */
+async function screen(text) {
+  try {
+    return await post('/screen', { text });
+  } catch (err) {
+    console.warn('[ml] screen failed:', err.message);
+    return null;
+  }
+}
+
 async function health() {
   try {
     const controller = new AbortController();
@@ -84,4 +94,4 @@ async function health() {
   }
 }
 
-module.exports = { classify, prioritize, intent, health };
+module.exports = { classify, prioritize, intent, screen, health };

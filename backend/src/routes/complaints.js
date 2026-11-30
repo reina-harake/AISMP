@@ -5,7 +5,7 @@ const { query, transaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { evidenceUpload, uploadPath } = require('../middleware/upload');
-const { asyncHandler, notFound, forbidden, badRequest } = require('../utils/httpError');
+const { asyncHandler, notFound, forbidden, badRequest, HttpError } = require('../utils/httpError');
 const {
   CATEGORIES, PRIORITIES, COMPLAINT_STATUSES, COMPLAINT_TRANSITIONS, POINTS, levelInfo, PRIORITY_RANK_SQL,
 } = require('../utils/constants');
@@ -51,7 +51,7 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 const createSchema = z.object({
   title: z.string().trim().min(3).max(200),
   description: z.string().trim().min(10).max(5000),
-  area: z.enum(AREAS, { errorMap: () => ({ message: 'Choose the area of Beirut where the problem is' }) }),
+  area: z.enum(AREAS, { error: 'Choose the area of Beirut where the problem is' }),
   address: z.string().trim().max(255).optional(),
   latitude: z.coerce.number().min(-90).max(90).optional(),
   longitude: z.coerce.number().min(-180).max(180).optional(),
@@ -213,31 +213,43 @@ router.patch(
   validate(idParam, 'params'),
   validate(statusSchema),
   asyncHandler(async (req, res) => {
-    const c = await loadComplaintForUser(req.params.id, req.user);
     const { status, note } = req.body;
     const invalid = status === 'rejected' && req.body.invalid === true;
 
-    if (!COMPLAINT_TRANSITIONS[c.status].includes(status)) {
-      throw badRequest(`Cannot move complaint from "${c.status}" to "${status}"`, {
-        allowed: COMPLAINT_TRANSITIONS[c.status],
-      });
-    }
-    // An employee moving an unassigned complaint to "assigned" takes it on themselves.
-    // Admins must pick someone (PATCH /api/complaints/:id/assign).
-    const selfAssign = status === 'assigned' && !c.assigned_employee_id && req.user.role === 'employee';
-    if (status === 'assigned' && !c.assigned_employee_id && !selfAssign) {
-      throw badRequest('Assign an employee first (PATCH /api/complaints/:id/assign)');
-    }
-    if (status === 'rejected' && !note) {
-      throw badRequest('A note explaining the rejection is required');
-    }
-
+    // Everything below runs in ONE transaction on a LOCKED copy of the complaint: simultaneous requests
+    // for the same complaint wait here for the first one to commit, then see its new status. So a
+    // transition (and the points it awards or deducts) happens exactly once, and if any step fails,
+    // status, history, points and notifications are all rolled back together.
     const updated = await transaction(async (db) => {
-      await db.query(
-        `UPDATE complaints SET status = ?, resolved_at = IF(? = 'resolved', NOW(), resolved_at),
-                assigned_employee_id = COALESCE(?, assigned_employee_id) WHERE complaint_id = ?`,
-        [status, status, selfAssign ? req.user.employee_id : null, c.complaint_id]
+      const scope = scopeFor(req.user);
+      const [c] = await db.query(
+        `SELECT c.* FROM complaints c WHERE c.complaint_id = ? AND ${scope.sql} FOR UPDATE`,
+        [req.params.id, ...scope.params]
       );
+      if (!c) throw notFound('Complaint');
+
+      if (!COMPLAINT_TRANSITIONS[c.status].includes(status)) {
+        throw badRequest(`Cannot move complaint from "${c.status}" to "${status}"`, {
+          allowed: COMPLAINT_TRANSITIONS[c.status],
+        });
+      }
+      // An employee moving an unassigned complaint to "assigned" takes it on themselves.
+      // Admins must pick someone (PATCH /api/complaints/:id/assign).
+      const selfAssign = status === 'assigned' && !c.assigned_employee_id && req.user.role === 'employee';
+      if (status === 'assigned' && !c.assigned_employee_id && !selfAssign) {
+        throw badRequest('Assign an employee first (PATCH /api/complaints/:id/assign)');
+      }
+      if (status === 'rejected' && !note) {
+        throw badRequest('A note explaining the rejection is required');
+      }
+
+      // Conditional on the status checked above (second safeguard on top of the row lock)
+      const result = await db.query(
+        `UPDATE complaints SET status = ?, resolved_at = IF(? = 'resolved', NOW(), resolved_at),
+                assigned_employee_id = COALESCE(?, assigned_employee_id) WHERE complaint_id = ? AND status = ?`,
+        [status, status, selfAssign ? req.user.employee_id : null, c.complaint_id, c.status]
+      );
+      if (result.affectedRows !== 1) throw new HttpError(409, 'The complaint was changed at the same time, please reload it');
       await db.query(
         'INSERT INTO complaint_status_history (complaint_id, status, note, changed_by) VALUES (?,?,?,?)',
         [c.complaint_id, status,
@@ -280,19 +292,22 @@ const assignSchema = z
   })
   .refine((v) => v.department_id || v.employee_id, { message: 'department_id or employee_id is required' });
 
-/** PATCH /api/complaints/:id/assign  (admin) - "Assign Complaints to Department" use case */
+/**
+ * PATCH /api/complaints/:id/assign  (admin) - "Assign Complaints to Department" use case
+ *   { employee_id }    assign that employee (and move the complaint to their department if needed)
+ *   { department_id }  move the complaint to another department without choosing an employee: the previous
+ *                      assignee is cleared and an "assigned" or "in_progress" complaint goes back to "under_review", so the new
+ *                      department's staff can take it (an employee there moves it to "assigned" themselves,
+ *                      or the admin assigns one)
+ * Every department move is written to the history and the citizen is notified.
+ */
 router.patch(
   '/:id/assign',
   authorize('admin'),
   validate(idParam, 'params'),
   validate(assignSchema),
   asyncHandler(async (req, res) => {
-    const c = await loadComplaintForUser(req.params.id, req.user);
-    if (['resolved', 'rejected'].includes(c.status)) throw badRequest(`Complaint is already ${c.status}`);
-
-    let departmentId = req.body.department_id ?? c.department_id;
     let employee = null;
-
     if (req.body.employee_id) {
       const rows = await query(
         `SELECT e.employee_id, e.department_id, u.user_id, u.name FROM employees e
@@ -305,36 +320,56 @@ router.patch(
       if (req.body.department_id && req.body.department_id !== employee.department_id) {
         throw badRequest('Employee does not belong to that department');
       }
-      departmentId = employee.department_id;
-    } else {
-      const d = await query('SELECT department_id FROM departments WHERE department_id = ?', [departmentId]);
-      if (!d[0]) throw badRequest('Department not found');
     }
+    const [dept] = await query('SELECT department_id, name, category FROM departments WHERE department_id = ?',
+      [employee ? employee.department_id : req.body.department_id]);
+    if (!dept) throw badRequest('Department not found');
 
+    // One transaction on a LOCKED copy of the complaint (as for status changes): a simultaneous assignment
+    // or status change waits for this one to commit and then works on the new state, never a stale copy.
     const updated = await transaction(async (db) => {
-      // Changing department without naming an employee clears a previous assignee
-      const employeeId = employee ? employee.employee_id
-        : departmentId !== c.department_id ? null : c.assigned_employee_id;
-
-      // Moving straight to "assigned" when an employee is set and the complaint is still early in the flow
-      const newStatus = employee && ['submitted', 'under_review'].includes(c.status) ? 'assigned' : c.status;
-
-      await db.query(
-        'UPDATE complaints SET department_id = ?, assigned_employee_id = ?, status = ? WHERE complaint_id = ?',
-        [departmentId, employeeId, newStatus, c.complaint_id]
+      const scope = scopeFor(req.user);
+      const [c] = await db.query(
+        `SELECT c.* FROM complaints c WHERE c.complaint_id = ? AND ${scope.sql} FOR UPDATE`,
+        [req.params.id, ...scope.params]
       );
-      if (newStatus !== c.status || employee) {
-        await db.query(
-          'INSERT INTO complaint_status_history (complaint_id, status, note, changed_by) VALUES (?,?,?,?)',
-          [c.complaint_id, newStatus, // system events are stored as codes (@assigned / @department) so the site can show them in any language
-          req.body.note ?? (employee ? `@assigned:${employee.name}` : '@department'), req.user.user_id]
-        );
+      if (!c) throw notFound('Complaint');
+      if (['resolved', 'rejected'].includes(c.status)) throw badRequest(`Complaint is already ${c.status}`);
+
+      const moved = dept.department_id !== c.department_id;
+      // Changing department without naming an employee clears the previous assignee...
+      const employeeId = employee ? employee.employee_id : moved ? null : c.assigned_employee_id;
+      let newStatus = c.status;
+      // ...and an "assigned" or "in progress" complaint with nobody assigned any more goes back to review
+      // in the new department (the new team decides who takes it; work restarts from there)
+      if (!employee && moved && ['assigned', 'in_progress'].includes(c.status)) newStatus = 'under_review';
+      // Moving straight to "assigned" when an employee is set and the complaint is still early in the flow
+      if (employee && ['submitted', 'under_review'].includes(c.status)) newStatus = 'assigned';
+
+      // Conditional on the status read above (second safeguard on top of the row lock)
+      const result = await db.query(
+        'UPDATE complaints SET department_id = ?, assigned_employee_id = ?, status = ? WHERE complaint_id = ? AND status = ?',
+        [dept.department_id, employeeId, newStatus, c.complaint_id, c.status]
+      );
+      if (result.affectedRows !== 1) throw new HttpError(409, 'The complaint was changed at the same time, please reload it');
+
+      // System events are stored as codes (@department / @assigned) so the site can show them in any language;
+      // an admin's note replaces the code of the main event.
+      const history = (note) => db.query(
+        'INSERT INTO complaint_status_history (complaint_id, status, note, changed_by) VALUES (?,?,?,?)',
+        [c.complaint_id, newStatus, note, req.user.user_id]
+      );
+      if (moved) await history(employee ? '@department' : req.body.note ?? '@department');
+      if (employee) await history(req.body.note ?? `@assigned:${employee.name}`);
+
+      const link = `/complaints/${c.complaint_id}`;
+      if (employee) await notify(db, employee.user_id, 'complaint_assigned_employee', { id: c.complaint_id }, link);
+      if (moved) {
+        await notify(db, c.citizen_id, 'complaint_moved',
+          { id: c.complaint_id, category: dept.category, name: dept.name, status: newStatus }, link);
       }
-      if (employee) {
-        await notify(db, employee.user_id, 'complaint_assigned_employee', { id: c.complaint_id }, `/complaints/${c.complaint_id}`);
-      }
-      if (newStatus !== c.status) {
-        await notify(db, c.citizen_id, 'complaint_assigned_citizen', { id: c.complaint_id }, `/complaints/${c.complaint_id}`);
+      if (newStatus === 'assigned' && c.status !== 'assigned') {
+        await notify(db, c.citizen_id, 'complaint_assigned_citizen', { id: c.complaint_id }, link);
       }
       const [row] = await db.query('SELECT * FROM complaints WHERE complaint_id = ?', [c.complaint_id]);
       return row;

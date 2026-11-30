@@ -19,54 +19,107 @@ Citizens report problems (roads, street lighting, electricity, water, waste, noi
 Needs Docker Desktop (running).
 
 ```bash
-cp .env.example .env        # change JWT_SECRET before any real deployment
+cp .env.example .env        # then fill in the empty values (see below)
 docker compose up --build
 ```
+
+**`.env` is required.** Docker Compose refuses to start without `DB_ROOT_PASSWORD`, `DB_PASSWORD` and `JWT_SECRET`. Generate each one with `openssl rand -hex 32`. With `NODE_ENV=production` (the default), the backend also refuses to start with weak or example values. The database passwords only take effect when the database is created for the first time.
+
+- **Local demo:** additionally set `NODE_ENV=development`, `SEED_DEMO=true` and `DEV_SHOW_RESET_LINK=true` (demo accounts, sample complaints, reset links on screen).
+- **Real deployment:** keep `NODE_ENV=production`, set `ADMIN_EMAIL` / `ADMIN_PASSWORD` for the first admin (see Accounts below), and configure SMTP.
 
 The first build takes about 15 minutes (it trains the AI models inside the image). Later builds are cached: editing the API or the chatbot rules retrains nothing, and editing the chatbot's example phrases (`ml-service/training/intents_*.py`) retrains only the chatbot model. Then open:
 
 - **Website: http://localhost:3000**
-- API health: http://localhost:5000/api/health
-- AI service test page: http://localhost:8000/docs
+- API health: http://localhost:3000/api/health (the website forwards `/api` to the backend)
+
+Only the website is published. The database, AI service and backend are reachable only inside Docker's network. For local development, `docker-compose.dev.yml` also publishes them on **this computer only** (127.0.0.1), and they stay unreachable from other machines. Never use that file on a server:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+With it: backend http://localhost:5000/api/health, AI service test page http://localhost:8000/docs, MySQL on localhost:3307.
 
 Stop with Ctrl+C. Start again later with `docker compose up`.
 **Reset all data** (needed once after updating from an older version of this project, because the database schema changed): `docker compose down -v`, then `docker compose up --build`.
-**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db mysql -uaismp -paismp_pass aismp < database/migrations/006_password_resets.sql`.
+**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' < database/migrations/007_token_version.sql` (the password is read inside the container, never typed on the command line). The backend refuses to start until `007_token_version.sql` has been applied, and says so in its log.
 
-### Demo accounts (password `Password123`)
+### Accounts
+
+**First admin (any setup):** on a new database no account exists. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` (8+ characters with a letter and a number, never the demo password) and start the backend: it creates that admin once. While an admin exists, these values are ignored and never change an existing account, so you can remove `ADMIN_PASSWORD` from `.env` afterwards. More staff are created from **Staff & users**.
+
+**Demo data (local development only):** with `NODE_ENV=development` and `SEED_DEMO=true` in `.env`, the backend also creates the demo accounts below and 16 sample complaints. It is ignored in production, because these accounts use a public password. Turning it off later does not delete demo accounts that already exist.
+
+### Demo accounts (password `Password123`, only with `SEED_DEMO=true`)
 
 | Role | Email | Language |
 |---|---|---|
 | Admin | admin@aismp.lb | English |
 | Employees | roads@, electricity@, water@, waste@, services@, police@aismp.lb | English |
+| Employees | lighting@, parking@, animals@, parks@, permits@aismp.lb | English |
 | Citizens | nour@example.com, rami@example.com | English |
 | Citizen | layla@example.com | Arabic |
 | Citizen | claire@example.com | French |
+
+Every team has one demo employee:
+
+| Team | Demo employee |
+|---|---|
+| Roads & Public Works | roads@aismp.lb |
+| Electricity | electricity@aismp.lb |
+| Water & Sewage | water@aismp.lb |
+| Waste Management | waste@aismp.lb |
+| Street Lighting | lighting@aismp.lb |
+| Municipal Police – Noise | police@aismp.lb |
+| Engineering & Building Permits (illegal construction) | permits@aismp.lb |
+| Municipal Police – Traffic & Parking | parking@aismp.lb |
+| Public Health & Animal Control (stray animals) | animals@aismp.lb |
+| Parks & Public Spaces | parks@aismp.lb |
+| General Services | services@aismp.lb |
+
+These are **development-only** accounts with a public password. They are never created in production. Re-running the seed never duplicates them and never changes an existing account: if an email above already belongs to someone who is not an employee, that account is left as it is and the seed prints a warning. A production database gets its staff from **Staff & users**.
 
 Each user's language is saved in their profile: the site opens in it and their notifications are written in it. The EN / ع / FR switch changes it.
 
 ### Developing the website without Docker
 
 ```bash
-docker compose up db ml-service backend     # everything except the website
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up db ml-service backend   # everything except the website
 cd frontend && npm install && npm run dev   # http://localhost:5173, /api is proxied to :5000
 ```
 
 ### Tests
 
-With the stack running:
+With the stack running with the demo data (`NODE_ENV=development`, `SEED_DEMO=true`, and `DEV_SHOW_RESET_LINK=true` for the forgot-password test):
 
 ```bash
-cd backend && npm install && API_URL=http://localhost:5000 npm test
+cd backend && npm install && API_URL=http://localhost:3000 npm test
 ```
 
 No Node.js on your computer? Run them in a throwaway container instead (Windows Git Bash: prefix with `MSYS_NO_PATHCONV=1`):
 
 ```bash
-docker run --rm -e API_URL=http://host.docker.internal:5000 -v "$PWD/backend/test:/t:ro" -w /t node:22-alpine node --test api.e2e.test.js
+docker run --rm -e API_URL=http://host.docker.internal:3000 -v "$PWD/backend/test:/t:ro" -w /t node:22-alpine node --test api.e2e.test.js
 ```
 
+The tests go through the website (`:3000`, which forwards `/api`). With `docker-compose.dev.yml` you can also use `API_URL=http://localhost:5000` to call the backend directly.
+
 19 end-to-end tests: auth, the AI pipeline in all four languages, evidence uploads, role-based access, the full complaint workflow, document requests, admin, dashboards, notifications in each user's language, the chatbot (small talk, private status lookups, problem → offer → submission), the public contact details, and the forgot-password flow.
+
+`backend/test/proxy.test.js` needs no running stack (`cd backend && npm install && node --test test/proxy.test.js`). It checks that the client IP is taken only from the one trusted hop (nginx). It also checks that the login, forgot-password and chatbot limits apply per visitor and can't be bypassed with a spoofed `X-Forwarded-For` header.
+
+`backend/test/session.test.js` also needs no running stack. It checks that a login token is refused when it predates the latest password change, reset or disable (an old or missing `token_version`), or when the account is disabled.
+
+`backend/test/password.test.js` also needs no running stack. It checks that new hashes verify, that hashes made by the old bcryptjs library (existing accounts) still verify, that a malformed stored hash is refused, and that hashing does not block the server's event loop.
+
+`backend/test/beirut.test.js` also needs no running stack. It checks the chatbot's location detection: Beirut districts and verified neighbourhoods (Gemmayzeh, Mar Mikhael, Verdun) are recognised, everyday words such as "tyre", "chouf" and "aley" don't refuse a Beirut complaint, and real places outside Beirut (Jounieh, "in Tyre") are still refused.
+
+`backend/test/seed.test.js` runs the real seed script against fresh throwaway databases (only with `RACE_TEST_DB=disposable`, like the race tests, and a MySQL account allowed to create databases). It checks that every team gets a demo employee with `SEED_DEMO=true`, that nothing is created with `SEED_DEMO=false` or in production, that re-running creates no duplicates, and that existing accounts are never changed.
+
+`backend/test/complaintCheck.test.js` also needs no running stack. It checks the refusal of meaningless text and small talk (with messages in English, Arabic and French), that complaints are never blocked when the AI service is down, the routing of gas and unsure complaints to General Services, and the gas-leak urgency.
+
+`backend/test/complaint-race.test.js` checks that simultaneous status changes resolve (or reject) a complaint only once and award or deduct points only once. It also checks that a failure part-way through rolls back the status, history, points and notifications together. **It changes data directly and creates a temporary database trigger, so it only runs on a throwaway database:** it is skipped unless `RACE_TEST_DB=disposable` is set, together with `RACE_DB_HOST`, `RACE_DB_PORT`, `RACE_DB_USER` (an account allowed to create triggers, e.g. root), `RACE_DB_PASSWORD` and `RACE_DB_NAME`, and it needs the demo data. Never point it at a database with real data.
 
 The tests make many deliberately failed logins, so running them several times within 15 minutes trips the login rate limit (`429`). Restart the backend (`docker compose restart backend`) to reset it.
 
@@ -92,18 +145,22 @@ The municipality's address, phone, map link and opening hours live in **one file
 2. The backend emails a one-time link (`/reset-password?token=…`), valid for **1 hour**, in the user's language. The answer is the same whether or not the email has an account, so the form can't be used to discover accounts. Only a SHA-256 hash of the token is stored (`password_resets` table); a new request cancels older links; at most 5 requests per 15 minutes.
 3. The link opens a page to type the new password twice.
 
-**Email setup.** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` and `APP_URL` (the website's public address) in `.env`. Without `SMTP_HOST`, no email is sent: the link is printed in the backend log (`docker compose logs backend`), and a **development** server also shows it on screen so the feature can be demonstrated.
+**Email setup.** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` and `APP_URL` (the website's public address) in `.env`. Without `SMTP_HOST`, no email is sent and the reset link is never shown or logged. The user still sees the usual "if an account exists, a link has been sent" message. If the email server fails, the user sees that same message and only the error code is logged.
 
-> **Before hosting this anywhere public:** the backend image runs with `NODE_ENV=development`, which shows reset links on screen when no email server is set. That would let anyone reset anyone's password. Configure SMTP **and** set `NODE_ENV=production` (which also requires a real `JWT_SECRET`).
+**Demonstrating it without an email server (local only):** set `NODE_ENV=development` **and** `DEV_SHOW_RESET_LINK=true` in `.env`. The link is then shown on screen and printed in the backend log (`docker compose logs backend`). In production (`NODE_ENV=production`, the default) this option is ignored, because it would let anyone reset anyone's password.
 
 ## How a complaint flows
 
 1. Citizen submits (`POST /api/complaints`, optional evidence files).
+   - Text that is not a complaint is refused with a message in the citizen's language, and nothing is saved. That covers repeated characters, keyboard mashing (no word the AI has ever seen in a complaint) and small talk ("hello how are you", "thank you very much", "I love Beirut"). Small talk is recognised by the chatbot's small-talk rules and intent model (`ml-service /screen`). If the AI service is down, only the character check applies.
 2. Backend → `ml-service /classify` → category, confidence per category, language (en / fr / ar / arabizi / mixed).
+   - Below 60% confidence the complaint is **not** refused. It goes to General Services ("other") so a person picks the team.
+   - Gas always goes to General Services, because there is no gas team and the model has no gas examples. A gas leak or gas smell is at least High urgency.
 3. Backend counts similar complaints in the same area (last 30 days) → historical feature.
 4. Backend → `ml-service /prioritize` → Critical / High / Medium / Low.
 5. Auto-routed to the team for that category; citizen notified; staff notified if High or Critical.
 6. Workflow: `submitted → under_review → assigned → in_progress → resolved` (or `rejected`, which needs a note). Every change is stored in `complaint_status_history`.
+   - When an admin moves a complaint to another team without choosing an employee, the previous assignee is removed and an `assigned` or `in_progress` complaint goes back to `under_review`, so the new team can take it. The move is recorded in the history and the citizen is notified.
 7. Resolved → the citizen earns 10 points. Rejected as a false or abusive report (staff tick a box) → the citizen loses 15 points (never below 0); ordinary rejections (duplicate, not the municipality's job) cost nothing.
 
 ### Beirut only
@@ -198,7 +255,7 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 | POST | /auth/register | public | Citizen sign-up (`language`: en / ar / fr) |
 | POST | /auth/login | public | Get JWT |
 | GET / PATCH | /auth/me | any | Current user / update name, phone, language |
-| POST | /auth/change-password | any | Change password |
+| POST | /auth/change-password | any | Change password. Ends all other sessions and returns a new `token` for this one |
 | POST | /auth/forgot-password | public | `{ email }`: emails a one-time reset link (same answer for unknown emails) |
 | POST | /auth/reset-password | public | `{ token, password, password_confirm }`: set a new password from the link |
 | GET | /municipality | public | Contact details (address, phone, map link, opening hours) |
@@ -207,7 +264,7 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 | GET | /complaints/:id | any (scoped) | Detail + history + attachments |
 | GET | /complaints/:id/attachments/:attId | any (scoped) | Download evidence |
 | PATCH | /complaints/:id/status | employee, admin | Move through workflow |
-| PATCH | /complaints/:id/assign | admin | Assign team / employee |
+| PATCH | /complaints/:id/assign | admin | Assign team / employee (moving to another team clears the assignee, see "How a complaint flows") |
 | PATCH | /complaints/:id/classification | employee, admin | Correct AI category / priority |
 | POST | /requests | citizen | Request a document |
 | GET | /requests, /requests/:id | any (scoped) | List / detail |
@@ -227,7 +284,9 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 
 ## Security (proposal §3.8)
 
-bcrypt password hashing (cost 12), JWT sessions, role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
+bcrypt password hashing (cost 12, native `bcrypt` on a worker thread so logins don't stall other requests; older bcryptjs hashes verify unchanged), JWT sessions that end when the password is changed or reset, or the account is disabled (each token carries the user's `token_version`, which is checked on every request), role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
+
+Dependencies are checked with `npm audit` (in `backend/` and `frontend/`) and `pip-audit -r ml-service/requirements.txt`; all three reported no known vulnerabilities at the last update. After pulling dependency changes, rebuild the images: `docker compose up -d --build`.
 
 ## Database
 

@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const bcrypt = require('bcryptjs');
+const { hashPassword, verifyPassword } = require('../services/password');
 const { z } = require('zod');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
@@ -89,7 +89,7 @@ router.post(
     const { first_name: first, last_name: last, email, phone, language, password: pw } = req.body;
     const name = `${first} ${last}`;
     try {
-      const hash = await bcrypt.hash(pw, 12);
+      const hash = await hashPassword(pw);
       const result = await query(
         `INSERT INTO users (name, email, phone, national_id_file, password_hash, role, language)
          VALUES (?, ?, ?, ?, ?, 'citizen', ?)`,
@@ -113,7 +113,7 @@ router.post('/login', authLimiter, validate(loginSchema), asyncHandler(async (re
   );
   const user = rows[0];
   // Same message for unknown email and wrong password (don't leak which emails exist)
-  const ok = user && (await bcrypt.compare(req.body.password, user.password_hash));
+  const ok = user && (await verifyPassword(req.body.password, user.password_hash));
   if (!ok) throw new HttpError(401, 'Invalid email or password');
   if (!user.is_active) throw new HttpError(403, 'Account is disabled');
   res.json({ token: signToken(user), user: publicUser(user) });
@@ -148,13 +148,17 @@ const changePwSchema = z.object({ current_password: z.string().min(1), new_passw
 
 router.post('/change-password', authenticate, validate(changePwSchema), asyncHandler(async (req, res) => {
   const [row] = await query('SELECT password_hash FROM users WHERE user_id = ?', [req.user.user_id]);
-  if (!(await bcrypt.compare(req.body.current_password, row.password_hash))) {
+  if (!(await verifyPassword(req.body.current_password, row.password_hash))) {
     throw new HttpError(400, 'Current password is incorrect');
   }
-  await query('UPDATE users SET password_hash = ? WHERE user_id = ?', [
-    await bcrypt.hash(req.body.new_password, 12), req.user.user_id,
-  ]);
-  res.json({ message: 'Password updated' });
+  const hash = await hashPassword(req.body.new_password);
+  // New password ends every existing session (token_version + 1); this device gets a fresh token
+  const tokenVersion = await transaction(async (db) => {
+    await db.query('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE user_id = ?', [hash, req.user.user_id]);
+    const [u] = await db.query('SELECT token_version FROM users WHERE user_id = ?', [req.user.user_id]);
+    return u.token_version;
+  });
+  res.json({ message: 'Password updated', token: signToken({ ...req.user, token_version: tokenVersion }) });
 }));
 
 // ------------------------------------------------------------------ forgot / reset password
@@ -188,14 +192,20 @@ router.post('/forgot-password', forgotLimiter, validate(z.object({ email: z.stri
 
     const link = `${env.appUrl}/reset-password?token=${token}`;
     const tpl = RESET_MAIL[user.language] || RESET_MAIL.en;
-    const sent = await sendMail({
-      to: user.email,
-      subject: tpl.subject,
-      text: tpl.body.replace('{name}', user.name.split(' ')[0]).replace('{link}', link),
-    });
-    // Development without an email server: return the link so the feature can be demonstrated.
-    // Never in production (it would let anyone reset anyone's password).
-    if (!sent && env.nodeEnv !== 'production') return res.json({ message: SENT_MSG, dev_reset_link: link });
+    let sent = false;
+    try {
+      sent = await sendMail({
+        to: user.email,
+        subject: tpl.subject,
+        text: tpl.body.replace('{name}', user.name.split(' ')[0]).replace('{link}', link),
+      });
+    } catch (err) {
+      // Same answer as for an unknown email, so a mail failure doesn't reveal that the account exists
+      console.error('[mail] password reset email failed:', err.code || err.message);
+    }
+    // Development without an email server, explicitly enabled (DEV_SHOW_RESET_LINK=true): return the
+    // link so the feature can be demonstrated. Never in production (anyone could reset anyone's password).
+    if (!sent && env.devShowResetLink) return res.json({ message: SENT_MSG, dev_reset_link: link });
     res.json({ message: SENT_MSG });
   }));
 
@@ -203,14 +213,15 @@ const resetSchema = z.object({ token: z.string().regex(/^[a-f0-9]{64}$/, 'Invali
   .refine((v) => v.password === v.password_confirm, { message: 'The two passwords do not match', path: ['password_confirm'] });
 
 router.post('/reset-password', authLimiter, validate(resetSchema), asyncHandler(async (req, res) => {
-  const hash = await bcrypt.hash(req.body.password, 12);
+  const hash = await hashPassword(req.body.password);
   const ok = await transaction(async (db) => {
     const [row] = await db.query(
       'SELECT reset_id, user_id FROM password_resets WHERE token_hash = ? AND used_at IS NULL AND expires_at > NOW() FOR UPDATE',
       [sha256(req.body.token)]
     );
     if (!row) return false;
-    await db.query('UPDATE users SET password_hash = ? WHERE user_id = ?', [hash, row.user_id]);
+    // token_version + 1: whoever was logged in with the old password is logged out everywhere
+    await db.query('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE user_id = ?', [hash, row.user_id]);
     await db.query('UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [row.user_id]);
     return true;
   });

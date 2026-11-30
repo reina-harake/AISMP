@@ -1,11 +1,17 @@
 /**
- * Seeds demo accounts and sample complaints. Safe to run repeatedly (skips existing rows).
- * Demo password for every account: Password123
+ * Runs before the API starts (see Dockerfile). Safe to run repeatedly (skips existing rows).
+ *
+ * 1. Demo data, ONLY when SEED_DEMO=true and NODE_ENV is not production: demo staff and citizen
+ *    accounts (password: Password123) and sample complaints. Ignored in production.
+ * 2. First admin: if no active admin exists and ADMIN_EMAIL + ADMIN_PASSWORD are set, creates one.
+ *    Never changes an existing account. The password is never logged.
  */
-const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../src/services/password');
+const env = require('../src/config/env');
 const { query, pool, waitForDb } = require('../src/config/db');
 
-const PASSWORD = 'Password123';
+const PASSWORD = 'Password123';   // demo accounts only
+const SEED_DEMO = process.env.SEED_DEMO === 'true';
 
 const STAFF = [
   { name: 'Admin User', email: 'admin@aismp.lb', role: 'admin' },
@@ -15,6 +21,11 @@ const STAFF = [
   { name: 'Lina Fares', email: 'waste@aismp.lb', role: 'employee', category: 'waste', job_title: 'Sanitation Officer' },
   { name: 'Omar Nasser', email: 'services@aismp.lb', role: 'employee', category: 'other', job_title: 'Clerk' },
   { name: 'Sami Aoun', email: 'police@aismp.lb', role: 'employee', category: 'noise', job_title: 'Municipal Police Officer' },
+  { name: 'Rana Khalil', email: 'lighting@aismp.lb', role: 'employee', category: 'street_lighting', job_title: 'Street Lighting Technician' },
+  { name: 'Ziad Mansour', email: 'parking@aismp.lb', role: 'employee', category: 'parking', job_title: 'Traffic & Parking Officer' },
+  { name: 'Dana Rizk', email: 'animals@aismp.lb', role: 'employee', category: 'stray_animals', job_title: 'Animal Control Officer' },
+  { name: 'Tarek Saliba', email: 'parks@aismp.lb', role: 'employee', category: 'public_spaces', job_title: 'Parks Supervisor' },
+  { name: 'Elie Karam', email: 'permits@aismp.lb', role: 'employee', category: 'illegal_construction', job_title: 'Building Inspector' },
 ];
 
 const CITIZENS = [
@@ -44,35 +55,75 @@ const COMPLAINTS = [
   ['سيارة صافة عالرصيف', 'في سيارة صافة عالرصيف قدام البناية من أسبوع والناس عم تمشي بالطريق', 'ar', 'parking', 'low', 'Ras Beirut'],
 ];
 
+/** Creates the account unless the email exists; an existing account is never changed. -> { id, role } */
 async function upsertUser(u, hash) {
-  const existing = await query('SELECT user_id FROM users WHERE email = ?', [u.email]);
-  if (existing[0]) return existing[0].user_id;
+  const existing = await query('SELECT user_id, role FROM users WHERE email = ?', [u.email]);
+  if (existing[0]) return { id: existing[0].user_id, role: existing[0].role };
   const r = await query('INSERT INTO users (name, email, password_hash, role, language) VALUES (?,?,?,?,?)', [
     u.name, u.email, hash, u.role || 'citizen', u.language || 'en',
   ]);
-  return r.insertId;
+  return { id: r.insertId, role: u.role || 'citizen' };
 }
 
-(async () => {
-  await waitForDb();
-  const hash = await bcrypt.hash(PASSWORD, 12);
+/** Creates the first admin from ADMIN_EMAIL / ADMIN_PASSWORD when the database has no active admin. */
+async function bootstrapAdmin() {
+  const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || '';
+  const name = (process.env.ADMIN_NAME || 'Administrator').trim().slice(0, 120);
+
+  const [{ n }] = await query("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = 1");
+  if (Number(n) > 0) {
+    if (email || password) console.log('[seed] an admin account already exists: ADMIN_EMAIL / ADMIN_PASSWORD are not used (you can remove them from .env)');
+    return;
+  }
+  if (!email || !password) {
+    console.warn('[seed] no admin account exists yet. Set ADMIN_EMAIL and ADMIN_PASSWORD in .env and restart the backend to create it.');
+    return;
+  }
+  // same rules as citizen registration (routes/auth.js), and never the public demo password
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190) throw new Error('ADMIN_EMAIL is not a valid email address');
+  if (password.length < 8 || password.length > 100 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    throw new Error('ADMIN_PASSWORD must be 8-100 characters and contain a letter and a number');
+  }
+  if (password === PASSWORD) throw new Error('ADMIN_PASSWORD must not be the public demo password');
+
+  const [existing] = await query('SELECT user_id FROM users WHERE email = ?', [email]);
+  if (existing) {
+    console.warn(`[seed] ADMIN_EMAIL ${email} already belongs to an account; it was NOT changed. Choose another email for the first admin.`);
+    return;
+  }
+  await query("INSERT INTO users (name, email, password_hash, role, language) VALUES (?, ?, ?, 'admin', 'en')", [
+    name.length >= 2 ? name : 'Administrator', email, await hashPassword(password),
+  ]);
+  console.log(`[seed] created the first admin account: ${email}`);
+}
+
+/** Demo accounts and sample complaints (SEED_DEMO=true, never in production). */
+async function seedDemo() {
+  const hash = await hashPassword(PASSWORD);
 
   for (const s of STAFF) {
-    const userId = await upsertUser(s, hash);
+    const user = await upsertUser(s, hash);
     if (s.role === 'employee') {
+      // an existing account with this email that is not an employee (e.g. a real citizen) is left alone
+      if (user.role !== 'employee') {
+        console.warn(`[seed] ${s.email} already exists as a ${user.role} account; it was NOT made a demo employee`);
+        continue;
+      }
       const [dept] = await query('SELECT department_id FROM departments WHERE category = ?', [s.category]);
       if (!dept) {
         throw new Error(`No department for category "${s.category}". This database was created with an older schema: `
           + 'run the files in database/migrations/ (see README), e.g. 003_more_categories.sql.');
       }
+      // INSERT IGNORE: an existing employee keeps their department and job title (employees.user_id is unique)
       await query('INSERT IGNORE INTO employees (user_id, department_id, job_title) VALUES (?,?,?)', [
-        userId, dept.department_id, s.job_title,
+        user.id, dept.department_id, s.job_title,
       ]);
     }
   }
 
   const citizenIds = [];
-  for (const c of CITIZENS) citizenIds.push(await upsertUser(c, hash));
+  for (const c of CITIZENS) citizenIds.push((await upsertUser(c, hash)).id);
 
   const [{ n }] = await query('SELECT COUNT(*) AS n FROM complaints');
   if (Number(n) === 0) {
@@ -93,9 +144,20 @@ async function upsertUser(u, hash) {
     console.log(`[seed] inserted ${COMPLAINTS.length} sample complaints`);
   }
 
-  console.log(`[seed] done. Demo accounts (password: ${PASSWORD}):`);
+  console.log(`[seed] demo data ready. Demo accounts (password: ${PASSWORD}):`);
   console.log('  admin@aismp.lb | roads@ / electricity@ / water@ / waste@ / services@ / police@aismp.lb');
+  console.log('  lighting@ / parking@ / animals@ / parks@ / permits@aismp.lb');
   console.log('  citizens: nour@ & rami@example.com (EN), layla@example.com (AR), claire@example.com (FR)');
+}
+
+(async () => {
+  await waitForDb();
+  if (SEED_DEMO && env.nodeEnv === 'production') {
+    console.warn('[seed] SEED_DEMO is ignored in production: demo accounts use a public password');
+  } else if (SEED_DEMO) {
+    await seedDemo();
+  }
+  await bootstrapAdmin();
   await pool.end();
 })().catch(async (err) => {
   console.error('[seed] failed:', err);

@@ -6,9 +6,13 @@ const { query } = require('./config/db');
 const ml = require('./services/mlClient');
 const { notFoundHandler, errorHandler } = require('./middleware/error');
 
+const { trustProxy } = require('./config/proxy');
+
 const app = express();
 
 app.disable('x-powered-by');
+// Behind nginx: take the client IP from the one trusted hop, so rate limits apply per visitor (config/proxy.js)
+app.set('trust proxy', trustProxy);
 app.use(helmet());
 app.use(cors({ origin: env.corsOrigin.split(',').map((s) => s.trim()), credentials: true }));
 app.use(express.json({ limit: '100kb' }));

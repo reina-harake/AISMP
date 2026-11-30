@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_active       TINYINT(1) NOT NULL DEFAULT 1,
   points          INT NOT NULL DEFAULT 0,          -- gamification (section 3.7)
   language        ENUM('en','ar','fr') NOT NULL DEFAULT 'en',  -- UI + notification language
+  token_version   INT NOT NULL DEFAULT 0,          -- +1 on password change/reset/disable: ends all existing sessions
   created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

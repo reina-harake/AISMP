@@ -17,7 +17,8 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
 from .baseline import detect_language, keyword_classify, rule_prioritize
-from .smalltalk import extract_entities, match_smalltalk
+from .smalltalk import SMALLTALK, extract_entities, match_smalltalk
+from .text import preprocess
 
 MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 
@@ -166,3 +167,59 @@ def intent(body: IntentIn):
         return IntentOut(intent=greeted, confidence=1.0, language=lang, source="rules", entities=entities)
     return IntentOut(intent=best, confidence=conf, language=lang, source="model", entities=entities,
                      alternatives=[{"intent": k, "confidence": v} for k, v in ranked[1:3]])
+
+
+# ------------------------------------------------------------------ complaint screening
+# Signals the backend uses to refuse text that is not a complaint before filing it (no extra model:
+# the category model's own vocabulary plus the existing small-talk rules and intent model).
+#   known_words    distinct words of the text that appear in the complaint training vocabulary
+#                  (keyboard mashing, "aaaa", "lorem ipsum" -> 0; real complaints in en/ar/arabizi/fr -> several)
+#   content_words  known words left after removing small-talk and function words ("thank you very much" -> 0)
+_SOCIAL_WORDS = {w for phrases in SMALLTALK.values() for p in phrases for w in preprocess(p).split()}
+_FUNCTION_WORDS = {preprocess(w) for w in """
+a an the is are was were be been am i you he she it we they me my your our their his her its this that these those
+here there what who how which to of in on at for from with by and or but so very much too just not no do does did
+have has had can will would please really also
+le la les un une des de du et est ce cet cette je tu il elle nous vous ils mon ma mes ton ta tes son sa ses ici très pas ne que qui
+ال في من على عن الى و هو هي انا انت نحن هيدا هيدي هون شو كتير
+el bel fi men 3al 3an w hayda hayde hon shu ana enta ktir""".split()}
+
+
+def _word_vectorizer():
+    try:
+        return dict(CATEGORY["model"].named_steps["tfidf"].transformer_list)["word"]
+    except Exception:  # baseline or a model without a word vocabulary: this signal is unavailable
+        return None
+
+
+_WORDS = _word_vectorizer() if CATEGORY else None
+
+
+class ScreenIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
+
+
+class ScreenOut(BaseModel):
+    known_words: int | None = None
+    content_words: int | None = None
+    smalltalk: str | None = None              # small-talk rule that matched the whole message
+    intent: str | None = None                 # intent model's top label (no threshold applied)
+    intent_confidence: float | None = None
+    problem_probability: float | None = None  # intent model's probability of 'report_problem'
+
+
+@app.post("/screen", response_model=ScreenOut)
+def screen(body: ScreenIn):
+    out = ScreenOut()
+    if _WORDS is not None:
+        known = {t for t in _WORDS.build_analyzer()(body.text) if " " not in t and t in _WORDS.vocabulary_}
+        out.known_words = len(known)
+        out.content_words = len(known - _SOCIAL_WORDS - _FUNCTION_WORDS)
+    rule, rest, _ = match_smalltalk(body.text)
+    out.smalltalk = rule
+    if INTENT is not None:
+        probs = _proba(INTENT["model"], [rest or body.text])
+        out.intent = max(probs, key=probs.get)
+        out.intent_confidence = probs[out.intent]
+        out.problem_probability = probs.get("report_problem", 0.0)
+    return out

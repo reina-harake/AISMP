@@ -3,15 +3,19 @@ const env = require('../config/env');
 const { query } = require('../config/db');
 const { HttpError } = require('../utils/httpError');
 
+/**
+ * A token carries the user's token_version (tv). Changing or resetting the password, or disabling the
+ * account, increases users.token_version, which makes every token issued before that invalid.
+ */
 function signToken(user) {
-  return jwt.sign({ sub: user.user_id, role: user.role }, env.jwtSecret, {
+  return jwt.sign({ sub: user.user_id, role: user.role, tv: user.token_version ?? 0 }, env.jwtSecret, {
     expiresIn: env.jwtExpiresIn,
   });
 }
 
 /**
  * Verifies the Bearer JWT and loads the current user (and employee record if any).
- * The DB lookup means deactivated users / role changes take effect immediately.
+ * The DB lookup means deactivated users / role changes / password changes take effect immediately.
  */
 async function authenticate(req, res, next) {
   try {
@@ -27,7 +31,7 @@ async function authenticate(req, res, next) {
     }
 
     const rows = await query(
-      `SELECT u.user_id, u.name, u.email, u.phone, u.role, u.is_active, u.points, u.language,
+      `SELECT u.user_id, u.name, u.email, u.phone, u.role, u.is_active, u.points, u.language, u.token_version,
               e.employee_id, e.department_id
          FROM users u
          LEFT JOIN employees e ON e.user_id = u.user_id
@@ -36,6 +40,10 @@ async function authenticate(req, res, next) {
     );
     const user = rows[0];
     if (!user || !user.is_active) throw new HttpError(401, 'Account not found or disabled');
+    // issued before the last password change / reset / disable (or before token versions existed)
+    if (!Number.isInteger(payload.tv) || payload.tv !== user.token_version) {
+      throw new HttpError(401, 'Session expired, please log in again');
+    }
 
     req.user = user;
     next();

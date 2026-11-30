@@ -1,5 +1,7 @@
 node_modules/
 .env
+.env.*
+!.env.example
 backend/uploads/*
 !backend/uploads/.gitkeep
 __pycache__/
@@ -8,3 +10,4 @@ __pycache__/
 ml-service/models/*.joblib
 .DS_Store
 frontend/dist/
+*.log

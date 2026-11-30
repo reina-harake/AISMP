@@ -1,4 +1,6 @@
-fastapi==0.115.6
+fastapi==0.163.0
+# pinned explicitly: >=1.3.1 fixes the Starlette advisories found in 0.41.3 (pulled in by fastapi 0.115.6)
+starlette==1.10.0
 uvicorn[standard]==0.34.0
 pydantic==2.10.4
 scikit-learn==1.6.1
