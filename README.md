@@ -88,6 +88,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 
 19 end-to-end tests: auth, the AI pipeline in all four languages, evidence uploads, role-based access, the full complaint workflow, document requests, admin, dashboards, notifications in each user's language, the chatbot (small talk, private status lookups, problem → offer → submission), the public contact details, and the forgot-password flow.
 
+`backend/test/proxy.test.js` needs no running stack (`cd backend && npm install && node --test test/proxy.test.js`). It checks that the client IP is taken only from the one trusted hop (nginx). It also checks that the login, forgot-password and chatbot limits apply per visitor and can't be bypassed with a spoofed `X-Forwarded-For` header.
+
 The tests make many deliberately failed logins, so running them several times within 15 minutes trips the login rate limit (`429`). Restart the backend (`docker compose restart backend`) to reset it.
 
 ## What each role can do

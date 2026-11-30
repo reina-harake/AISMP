@@ -452,3 +452,25 @@ test('forgot password: one-time link, same answer for unknown emails', async (t)
   assert.equal((await call('POST', '/auth/login', { body: { email, password: 'abc12345' } })).status, 401);
   assert.equal((await call('POST', '/auth/login', { body: { email, password: 'Fresh12345' } })).status, 200);
 });
+
+// Through the website, nginx replaces X-Forwarded-For with the real connection address, so a visitor
+// can't get a fresh rate-limit allowance by sending a different fake header with each request.
+// (Per-visitor independence with different real IPs is covered by test/proxy.test.js.)
+test('rate limits: spoofed X-Forwarded-For does not give a new allowance (through nginx)', async (t) => {
+  const chat = async (fakeIp) => {
+    // invalid message: rejected after the rate limiter, so it costs 1 of the 40/min and no AI work
+    const res = await fetch(`${API}/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': fakeIp }, body: '{}',
+    });
+    await res.arrayBuffer();
+    return { server: res.headers.get('server') || '', remaining: Number((res.headers.get('ratelimit') || '').match(/remaining=(\d+)/)?.[1]) };
+  };
+  const first = await chat('203.0.113.1');
+  if (!/nginx/i.test(first.server)) {
+    t.skip('API_URL points at the backend directly (dev ports): spoofing protection is nginx\'s job');
+    return;
+  }
+  const second = await chat('203.0.113.2');
+  assert.ok(Number.isInteger(first.remaining), 'rate limit headers present');
+  assert.equal(second.remaining, first.remaining - 1, 'both requests counted against the same visitor');
+});
