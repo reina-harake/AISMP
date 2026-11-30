@@ -232,23 +232,43 @@ test('a move and the assignee starting work at the same time: one consistent ord
     assert.equal(s.assigned_employee_id, null);
     assert.equal(s.moves, 1);
     assert.equal(s.lastStatus, s.status, 'history ends with the current status');
+    // either order ends "under review" in the new department with nobody assigned
+    assert.equal(s.status, 'under_review');
     if (work.status === 200) {
-      // the employee started first: the move keeps "in progress" (no status overwritten by a stale copy)
+      // the employee started first: their change is kept in the history (not lost), then the move resets the status
       seen.add('work first');
-      assert.equal(s.status, 'in_progress');
-      assert.equal(Number((await one("SELECT COUNT(*) AS n FROM complaint_status_history WHERE complaint_id = ? AND status = 'in_progress' AND note IS NULL", [c.complaint_id])).n), 1);
+      const rows = (await db.query('SELECT status, note FROM complaint_status_history WHERE complaint_id = ? ORDER BY status_id', [c.complaint_id]))[0];
+      assert.deepEqual(rows.slice(-2).map((h) => [h.status, h.note]), [['in_progress', null], ['under_review', '@department']]);
     } else {
       // the move came first: the former assignee no longer has access to it
       seen.add('move first');
       assert.equal(work.status, 404, JSON.stringify(work.body));
-      assert.equal(s.status, 'under_review');
     }
   }
   assert.ok(seen.size >= 1, [...seen].join(', '));
 });
 
-test('a failure inside the move transaction leaves department, assignee, status, history and notifications unchanged', { skip: SKIP }, async () => {
-  const { c } = await assignedComplaint();
+test(`${PARALLEL} simultaneous unassigned moves of a complaint in progress: back to review once, consistent`, { skip: SKIP }, async () => {
+  const { c, empToken } = await assignedComplaint();
+  assert.equal((await call('PATCH', `/complaints/${c.complaint_id}/status`, { token: empToken, body: { status: 'in_progress' } })).status, 200);
+  const [a, b] = [await department('electricity'), await department('waste')];
+  const results = await parallel(PARALLEL, (i) => call('PATCH', `/complaints/${c.complaint_id}/assign`, {
+    token: tok.admin, body: { department_id: (i % 2 ? a : b).department_id },
+  }));
+  const s = await moveSnapshot(c);
+  assert.ok(results.every((r) => r.status === 200), `got ${statuses(results)}`);
+  assert.deepEqual([s.assigned_employee_id, s.status, s.lastStatus], [null, 'under_review', 'under_review']);
+  assert.equal(Number((await one(
+    "SELECT COUNT(*) AS n FROM complaint_status_history WHERE complaint_id = ? AND status = 'under_review' AND note = '@department'", [c.complaint_id],
+  )).n), s.moves, 'every recorded move is "under review" (the reset happens on the first one)');
+  assert.equal(s.movedNotes, s.moves, 'one citizen notification per recorded move');
+});
+
+for (const start of ['assigned', 'in_progress']) test(`a failure inside the move transaction (from "${start}") leaves department, assignee, status, history and notifications unchanged`, { skip: SKIP }, async () => {
+  const { c, empToken } = await assignedComplaint();
+  if (start === 'in_progress') {
+    assert.equal((await call('PATCH', `/complaints/${c.complaint_id}/status`, { token: empToken, body: { status: 'in_progress' } })).status, 200);
+  }
   const target = await department('electricity');
   const link = `/complaints/${c.complaint_id}`;
   // fail the citizen's "moved" notification, the last write after the update and the history entry

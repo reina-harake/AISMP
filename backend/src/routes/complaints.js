@@ -296,7 +296,7 @@ const assignSchema = z
  * PATCH /api/complaints/:id/assign  (admin) - "Assign Complaints to Department" use case
  *   { employee_id }    assign that employee (and move the complaint to their department if needed)
  *   { department_id }  move the complaint to another department without choosing an employee: the previous
- *                      assignee is cleared and an "assigned" complaint goes back to "under_review", so the new
+ *                      assignee is cleared and an "assigned" or "in_progress" complaint goes back to "under_review", so the new
  *                      department's staff can take it (an employee there moves it to "assigned" themselves,
  *                      or the admin assigns one)
  * Every department move is written to the history and the citizen is notified.
@@ -340,8 +340,9 @@ router.patch(
       // Changing department without naming an employee clears the previous assignee...
       const employeeId = employee ? employee.employee_id : moved ? null : c.assigned_employee_id;
       let newStatus = c.status;
-      // ...and an "assigned" complaint with nobody assigned any more goes back to review in the new department
-      if (!employee && moved && c.status === 'assigned') newStatus = 'under_review';
+      // ...and an "assigned" or "in progress" complaint with nobody assigned any more goes back to review
+      // in the new department (the new team decides who takes it; work restarts from there)
+      if (!employee && moved && ['assigned', 'in_progress'].includes(c.status)) newStatus = 'under_review';
       // Moving straight to "assigned" when an employee is set and the complaint is still early in the flow
       if (employee && ['submitted', 'under_review'].includes(c.status)) newStatus = 'assigned';
 

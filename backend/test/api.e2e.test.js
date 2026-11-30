@@ -577,15 +577,15 @@ test('reassignment: moving with an employee, an admin note, or after work starte
   const h1 = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.slice(-2).map((h) => h.note);
   assert.deepEqual(h1, ['@department', `@assigned:${elecEmp.name}`]);
 
-  // an admin note replaces the code; a complaint already in progress keeps its status
+  // an admin note replaces the code (here on a complaint in progress, which also goes back to review)
   assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/status`, { token: tok.elec, body: { status: 'in_progress' } })).status, 200);
   const m2 = await call('PATCH', `/complaints/${c1.complaint_id}/assign`, {
     token: tok.admin, body: { department_id: deptOf('road_damage').department_id, note: 'This is a road problem after all' },
   });
   assert.equal(m2.status, 200);
-  assert.deepEqual([m2.body.complaint.status, m2.body.complaint.assigned_employee_id], ['in_progress', null]);
+  assert.deepEqual([m2.body.complaint.status, m2.body.complaint.assigned_employee_id], ['under_review', null]);
   const h2 = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.at(-1);
-  assert.deepEqual([h2.status, h2.note], ['in_progress', 'This is a road problem after all']);
+  assert.deepEqual([h2.status, h2.note], ['under_review', 'This is a road problem after all']);
 
   // same department, no employee: nothing changes, nothing is recorded
   const histLen = (await call('GET', `/complaints/${c1.complaint_id}`, { token: tok.nour })).body.history.length;
@@ -597,6 +597,47 @@ test('reassignment: moving with an employee, an admin note, or after work starte
   assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.roads, body: { department_id: deptOf('water').department_id } })).status, 403);
   assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/status`, { token: tok.roads, body: { status: 'rejected', note: 'Test: duplicate' } })).status, 200);
   assert.equal((await call('PATCH', `/complaints/${c1.complaint_id}/assign`, { token: tok.admin, body: { department_id: deptOf('water').department_id } })).status, 400);
+});
+
+test('reassignment: an unassigned move of a complaint in progress sends it back to review in the new department', async () => {
+  const depts = (await call('GET', '/departments', { token: tok.admin })).body.items;
+  const deptOf = (category) => depts.find((d) => d.category === category);
+  const firstEmployee = async (category) => (await call('GET', `/departments/${deptOf(category).department_id}/employees`, { token: tok.admin })).body.items[0];
+  const [roadsEmp, waterEmp] = [await firstEmployee('road_damage'), await firstEmployee('water')];
+  const water = deptOf('water');
+  const tokWater = await login('water@aismp.lb');
+
+  // assigned to the roads employee, who starts working on it
+  const id = (await fileComplaint(tok.nour, 'Big pothole on the main road near the school, cars keep hitting it')).body.complaint.complaint_id;
+  assert.equal((await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: roadsEmp.employee_id } })).status, 200);
+  const started = await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'in_progress' } });
+  assert.equal(started.body.complaint.status, 'in_progress');
+  const notesBefore = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`).length;
+
+  // moved to water without choosing an employee
+  const moved = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { department_id: water.department_id } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(
+    [moved.body.complaint.department_id, moved.body.complaint.assigned_employee_id, moved.body.complaint.status],
+    [water.department_id, null, 'under_review'],
+  );
+  const d = await call('GET', `/complaints/${id}`, { token: tok.nour });
+  assert.deepEqual(d.body.history.slice(-2).map((h) => [h.status, h.note]), [['in_progress', null], ['under_review', '@department']]);
+  const notes = (await call('GET', '/notifications', { token: tok.nour })).body.items.filter((n) => n.link === `/complaints/${id}`);
+  assert.equal(notes.length - notesBefore, 1, 'one notification for the move');
+  assert.match(notes[0].message, /moved to the Water & Sewage team.*under review/);
+
+  // the former assignee loses access; the new department takes it and starts again through the normal workflow
+  assert.equal((await call('GET', `/complaints/${id}`, { token: tok.roads })).status, 404);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'resolved' } })).status, 404);
+  const take = await call('PATCH', `/complaints/${id}/status`, { token: tokWater, body: { status: 'assigned' } });
+  assert.deepEqual([take.status, take.body.complaint?.assigned_employee_id], [200, waterEmp.employee_id]);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tokWater, body: { status: 'in_progress' } })).status, 200);
+
+  // with an employee chosen in the new department, a complaint in progress is assigned as before (status kept)
+  const withEmp = await call('PATCH', `/complaints/${id}/assign`, { token: tok.admin, body: { employee_id: roadsEmp.employee_id } });
+  assert.deepEqual([withEmp.body.complaint.status, withEmp.body.complaint.assigned_employee_id], ['in_progress', roadsEmp.employee_id]);
+  assert.equal((await call('PATCH', `/complaints/${id}/status`, { token: tok.roads, body: { status: 'rejected', note: 'Test: duplicate' } })).status, 200);
 });
 
 // ------------------------------------------------------------------ contact details + password reset

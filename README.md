@@ -139,7 +139,7 @@ The municipality's address, phone, map link and opening hours live in **one file
 4. Backend → `ml-service /prioritize` → Critical / High / Medium / Low.
 5. Auto-routed to the team for that category; citizen notified; staff notified if High or Critical.
 6. Workflow: `submitted → under_review → assigned → in_progress → resolved` (or `rejected`, which needs a note). Every change is stored in `complaint_status_history`.
-   - When an admin moves a complaint to another team without choosing an employee, the previous assignee is removed and an `assigned` complaint goes back to `under_review`, so the new team can take it. The move is recorded in the history and the citizen is notified.
+   - When an admin moves a complaint to another team without choosing an employee, the previous assignee is removed and an `assigned` or `in_progress` complaint goes back to `under_review`, so the new team can take it. The move is recorded in the history and the citizen is notified.
 7. Resolved → the citizen earns 10 points. Rejected as a false or abusive report (staff tick a box) → the citizen loses 15 points (never below 0); ordinary rejections (duplicate, not the municipality's job) cost nothing.
 
 ### Beirut only
