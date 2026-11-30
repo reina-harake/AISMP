@@ -57,9 +57,28 @@ Stop with Ctrl+C. Start again later with `docker compose up`.
 |---|---|---|
 | Admin | admin@aismp.lb | English |
 | Employees | roads@, electricity@, water@, waste@, services@, police@aismp.lb | English |
+| Employees | lighting@, parking@, animals@, parks@, permits@aismp.lb | English |
 | Citizens | nour@example.com, rami@example.com | English |
 | Citizen | layla@example.com | Arabic |
 | Citizen | claire@example.com | French |
+
+Every team has one demo employee:
+
+| Team | Demo employee |
+|---|---|
+| Roads & Public Works | roads@aismp.lb |
+| Electricity | electricity@aismp.lb |
+| Water & Sewage | water@aismp.lb |
+| Waste Management | waste@aismp.lb |
+| Street Lighting | lighting@aismp.lb |
+| Municipal Police – Noise | police@aismp.lb |
+| Engineering & Building Permits (illegal construction) | permits@aismp.lb |
+| Municipal Police – Traffic & Parking | parking@aismp.lb |
+| Public Health & Animal Control (stray animals) | animals@aismp.lb |
+| Parks & Public Spaces | parks@aismp.lb |
+| General Services | services@aismp.lb |
+
+These are **development-only** accounts with a public password. They are never created in production. Re-running the seed never duplicates them and never changes an existing account: if an email above already belongs to someone who is not an employee, that account is left as it is and the seed prints a warning. A production database gets its staff from **Staff & users**.
 
 Each user's language is saved in their profile: the site opens in it and their notifications are written in it. The EN / ع / FR switch changes it.
 
@@ -95,6 +114,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 `backend/test/password.test.js` also needs no running stack. It checks that new hashes verify, that hashes made by the old bcryptjs library (existing accounts) still verify, that a malformed stored hash is refused, and that hashing does not block the server's event loop.
 
 `backend/test/beirut.test.js` also needs no running stack. It checks the chatbot's location detection: Beirut districts and verified neighbourhoods (Gemmayzeh, Mar Mikhael, Verdun) are recognised, everyday words such as "tyre", "chouf" and "aley" don't refuse a Beirut complaint, and real places outside Beirut (Jounieh, "in Tyre") are still refused.
+
+`backend/test/seed.test.js` runs the real seed script against fresh throwaway databases (only with `RACE_TEST_DB=disposable`, like the race tests, and a MySQL account allowed to create databases). It checks that every team gets a demo employee with `SEED_DEMO=true`, that nothing is created with `SEED_DEMO=false` or in production, that re-running creates no duplicates, and that existing accounts are never changed.
 
 `backend/test/complaintCheck.test.js` also needs no running stack. It checks the refusal of meaningless text and small talk (with messages in English, Arabic and French), that complaints are never blocked when the AI service is down, the routing of gas and unsure complaints to General Services, and the gas-leak urgency.
 

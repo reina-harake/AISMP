@@ -21,6 +21,11 @@ const STAFF = [
   { name: 'Lina Fares', email: 'waste@aismp.lb', role: 'employee', category: 'waste', job_title: 'Sanitation Officer' },
   { name: 'Omar Nasser', email: 'services@aismp.lb', role: 'employee', category: 'other', job_title: 'Clerk' },
   { name: 'Sami Aoun', email: 'police@aismp.lb', role: 'employee', category: 'noise', job_title: 'Municipal Police Officer' },
+  { name: 'Rana Khalil', email: 'lighting@aismp.lb', role: 'employee', category: 'street_lighting', job_title: 'Street Lighting Technician' },
+  { name: 'Ziad Mansour', email: 'parking@aismp.lb', role: 'employee', category: 'parking', job_title: 'Traffic & Parking Officer' },
+  { name: 'Dana Rizk', email: 'animals@aismp.lb', role: 'employee', category: 'stray_animals', job_title: 'Animal Control Officer' },
+  { name: 'Tarek Saliba', email: 'parks@aismp.lb', role: 'employee', category: 'public_spaces', job_title: 'Parks Supervisor' },
+  { name: 'Elie Karam', email: 'permits@aismp.lb', role: 'employee', category: 'illegal_construction', job_title: 'Building Inspector' },
 ];
 
 const CITIZENS = [
@@ -50,13 +55,14 @@ const COMPLAINTS = [
   ['سيارة صافة عالرصيف', 'في سيارة صافة عالرصيف قدام البناية من أسبوع والناس عم تمشي بالطريق', 'ar', 'parking', 'low', 'Ras Beirut'],
 ];
 
+/** Creates the account unless the email exists; an existing account is never changed. -> { id, role } */
 async function upsertUser(u, hash) {
-  const existing = await query('SELECT user_id FROM users WHERE email = ?', [u.email]);
-  if (existing[0]) return existing[0].user_id;
+  const existing = await query('SELECT user_id, role FROM users WHERE email = ?', [u.email]);
+  if (existing[0]) return { id: existing[0].user_id, role: existing[0].role };
   const r = await query('INSERT INTO users (name, email, password_hash, role, language) VALUES (?,?,?,?,?)', [
     u.name, u.email, hash, u.role || 'citizen', u.language || 'en',
   ]);
-  return r.insertId;
+  return { id: r.insertId, role: u.role || 'citizen' };
 }
 
 /** Creates the first admin from ADMIN_EMAIL / ADMIN_PASSWORD when the database has no active admin. */
@@ -97,21 +103,27 @@ async function seedDemo() {
   const hash = await hashPassword(PASSWORD);
 
   for (const s of STAFF) {
-    const userId = await upsertUser(s, hash);
+    const user = await upsertUser(s, hash);
     if (s.role === 'employee') {
+      // an existing account with this email that is not an employee (e.g. a real citizen) is left alone
+      if (user.role !== 'employee') {
+        console.warn(`[seed] ${s.email} already exists as a ${user.role} account; it was NOT made a demo employee`);
+        continue;
+      }
       const [dept] = await query('SELECT department_id FROM departments WHERE category = ?', [s.category]);
       if (!dept) {
         throw new Error(`No department for category "${s.category}". This database was created with an older schema: `
           + 'run the files in database/migrations/ (see README), e.g. 003_more_categories.sql.');
       }
+      // INSERT IGNORE: an existing employee keeps their department and job title (employees.user_id is unique)
       await query('INSERT IGNORE INTO employees (user_id, department_id, job_title) VALUES (?,?,?)', [
-        userId, dept.department_id, s.job_title,
+        user.id, dept.department_id, s.job_title,
       ]);
     }
   }
 
   const citizenIds = [];
-  for (const c of CITIZENS) citizenIds.push(await upsertUser(c, hash));
+  for (const c of CITIZENS) citizenIds.push((await upsertUser(c, hash)).id);
 
   const [{ n }] = await query('SELECT COUNT(*) AS n FROM complaints');
   if (Number(n) === 0) {
@@ -134,6 +146,7 @@ async function seedDemo() {
 
   console.log(`[seed] demo data ready. Demo accounts (password: ${PASSWORD}):`);
   console.log('  admin@aismp.lb | roads@ / electricity@ / water@ / waste@ / services@ / police@aismp.lb');
+  console.log('  lighting@ / parking@ / animals@ / parks@ / permits@aismp.lb');
   console.log('  citizens: nour@ & rami@example.com (EN), layla@example.com (AR), claire@example.com (FR)');
 }
 
