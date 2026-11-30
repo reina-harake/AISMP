@@ -51,7 +51,7 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 const createSchema = z.object({
   title: z.string().trim().min(3).max(200),
   description: z.string().trim().min(10).max(5000),
-  area: z.enum(AREAS, { errorMap: () => ({ message: 'Choose the area of Beirut where the problem is' }) }),
+  area: z.enum(AREAS, { error: 'Choose the area of Beirut where the problem is' }),
   address: z.string().trim().max(255).optional(),
   latitude: z.coerce.number().min(-90).max(90).optional(),
   longitude: z.coerce.number().min(-180).max(180).optional(),

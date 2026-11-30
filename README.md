@@ -255,6 +255,8 @@ All routes are under `/api`. Auth: `Authorization: Bearer <token>`.
 
 bcrypt password hashing (cost 12), JWT sessions that end when the password is changed or reset, or the account is disabled (each token carries the user's `token_version`, which is checked on every request), role-based access checked on every route, zod input validation, parameterized SQL only, helmet headers, rate limiting on failed logins and on reset requests, single-use password reset links that expire after 1 hour (only their hash is stored), upload type/size limits with random file names, evidence served only through authorized routes.
 
+Dependencies are checked with `npm audit` (in `backend/` and `frontend/`) and `pip-audit -r ml-service/requirements.txt`; all three reported no known vulnerabilities at the last update. After pulling dependency changes, rebuild the images: `docker compose up -d --build`.
+
 ## Database
 
 `database/schema.sql` implements the ER diagram: `users`, `employees`, `departments`, `complaints`, `complaint_status_history`, `requests`, `notifications`, plus `complaint_attachments` (Upload Evidence use case), `users.points` (gamification), `users.language` and `password_resets` (forgot password). `database/migrations/` holds changes for databases created with an older schema.
