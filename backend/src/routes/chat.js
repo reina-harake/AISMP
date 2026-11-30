@@ -18,6 +18,7 @@ const { asyncHandler } = require('../utils/httpError');
 const { REQUEST_TYPES } = require('../utils/constants');
 const ml = require('../services/mlClient');
 const { analyze, createComplaint } = require('../services/complaintService');
+const { checkComplaintText } = require('../services/complaintCheck');
 const { label } = require('../services/messages');
 const REPLIES = require('../services/chatReplies');
 const MUNI = require('../config/municipality.json');
@@ -239,6 +240,9 @@ const HANDLERS = {
     // Beirut only: refuse problems in a place outside the city
     const outside = outsidePlaceInText(text);
     if (outside) return { messages: [c.t('outsideBeirut', { place: outside })], buttons: defaultButtons(c) };
+    // meaningless text or small talk: say so instead of offering to file it
+    const check = await checkComplaintText(text, c.lang);
+    if (!check.ok) return { messages: [check.message], buttons: defaultButtons(c) };
 
     const area = areaInText(text);
     const ai = await analyze({ description: text, area });
@@ -278,6 +282,8 @@ router.post('/', chatLimiter, optionalAuthenticate, validate(schema), asyncHandl
     if (text.length < 10) return res.json({ messages: [c.t('submitTooShort')] });
     const outside = outsidePlaceInText(text);
     if (outside) return res.json({ messages: [c.t('outsideBeirut', { place: outside })] });
+    const check = await checkComplaintText(text, c.lang);
+    if (!check.ok) return res.json({ intent: 'not_a_complaint', messages: [check.message] });
     // the district is required (Beirut only): ask for it with one button per area
     if (!req.body.area) {
       return res.json({

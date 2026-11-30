@@ -10,6 +10,10 @@ const { query, transaction } = require('../config/db');
 const ml = require('./mlClient');
 const { notify, notifyMany } = require('./notify');
 const { levelInfo } = require('../utils/constants');
+const { checkComplaintText, reviewRouting } = require('./complaintCheck');
+const { badRequest } = require('../utils/httpError');
+
+const complaintText = ({ title, description }) => (title ? `${title}. ${description}` : description);
 
 async function departmentForCategory(db, category) {
   const rows = await db.query('SELECT department_id FROM departments WHERE category = ?', [category]);
@@ -28,8 +32,13 @@ async function staffUserIds(db, departmentId) {
 
 /** Runs classification + prioritization without saving (used by the chatbot to preview). */
 async function analyze({ title, description, area, hasEvidence = false }) {
-  const text = title ? `${title}. ${description}` : description;
-  const cls = await ml.classify(text);
+  const text = complaintText({ title, description });
+  const raw = await ml.classify(text);
+  // unsure category, or gas (no gas team): General Services ("other") reviews it; no confidence is shown for it
+  const route = reviewRouting(text, raw);
+  const cls = route && route.category !== raw.category
+    ? { ...raw, category: route.category, confidence: null, routed_from: raw.category, review_reason: route.review_reason }
+    : raw;
   const [{ cnt }] = await query(
     `SELECT COUNT(*) AS cnt FROM complaints
       WHERE category = ? AND status <> 'rejected'
@@ -37,13 +46,17 @@ async function analyze({ title, description, area, hasEvidence = false }) {
         AND (? IS NULL OR area = ?)`,
     [cls.category, area ?? null, area ?? null]
   );
-  const pri = await ml.prioritize({
+  let pri = await ml.prioritize({
     text,
     category: cls.category,
     area: area ?? null,
     similar_recent_count: Number(cnt),
     has_evidence: hasEvidence,
   });
+  // a gas leak or smell is never low or medium urgency (the priority model has no gas examples)
+  if (route?.urgent && ['medium', 'low'].includes(pri.priority)) {
+    pri = { ...pri, priority: 'high', score: Math.max(pri.score ?? 0, 0.7), raised_for: 'gas' };
+  }
   return { classification: cls, prioritization: pri, similar_recent_count: Number(cnt) };
 }
 
@@ -53,6 +66,10 @@ async function analyze({ title, description, area, hasEvidence = false }) {
  * @param files  multer files (already saved to disk)
  */
 async function createComplaint(user, data, files = []) {
+  // meaningless text or small talk is refused before anything is saved
+  const check = await checkComplaintText(complaintText(data), user.language);
+  if (!check.ok) throw badRequest('Validation failed', [{ field: 'description', message: check.message, reason: check.reason }]);
+
   const ai = await analyze({ ...data, hasEvidence: files.length > 0 });
   const cls = ai.classification;
   const pri = ai.prioritization;

@@ -96,6 +96,8 @@ The tests go through the website (`:3000`, which forwards `/api`). With `docker-
 
 `backend/test/beirut.test.js` also needs no running stack. It checks the chatbot's location detection: Beirut districts and verified neighbourhoods (Gemmayzeh, Mar Mikhael, Verdun) are recognised, everyday words such as "tyre", "chouf" and "aley" don't refuse a Beirut complaint, and real places outside Beirut (Jounieh, "in Tyre") are still refused.
 
+`backend/test/complaintCheck.test.js` also needs no running stack. It checks the refusal of meaningless text and small talk (with messages in English, Arabic and French), that complaints are never blocked when the AI service is down, the routing of gas and unsure complaints to General Services, and the gas-leak urgency.
+
 `backend/test/complaint-race.test.js` checks that simultaneous status changes resolve (or reject) a complaint only once and award or deduct points only once. It also checks that a failure part-way through rolls back the status, history, points and notifications together. **It changes data directly and creates a temporary database trigger, so it only runs on a throwaway database:** it is skipped unless `RACE_TEST_DB=disposable` is set, together with `RACE_DB_HOST`, `RACE_DB_PORT`, `RACE_DB_USER` (an account allowed to create triggers, e.g. root), `RACE_DB_PASSWORD` and `RACE_DB_NAME`, and it needs the demo data. Never point it at a database with real data.
 
 The tests make many deliberately failed logins, so running them several times within 15 minutes trips the login rate limit (`429`). Restart the backend (`docker compose restart backend`) to reset it.
@@ -129,7 +131,10 @@ The municipality's address, phone, map link and opening hours live in **one file
 ## How a complaint flows
 
 1. Citizen submits (`POST /api/complaints`, optional evidence files).
+   - Text that is not a complaint is refused with a message in the citizen's language, and nothing is saved. That covers repeated characters, keyboard mashing (no word the AI has ever seen in a complaint) and small talk ("hello how are you", "thank you very much", "I love Beirut"). Small talk is recognised by the chatbot's small-talk rules and intent model (`ml-service /screen`). If the AI service is down, only the character check applies.
 2. Backend → `ml-service /classify` → category, confidence per category, language (en / fr / ar / arabizi / mixed).
+   - Below 60% confidence the complaint is **not** refused. It goes to General Services ("other") so a person picks the team.
+   - Gas always goes to General Services, because there is no gas team and the model has no gas examples. A gas leak or gas smell is at least High urgency.
 3. Backend counts similar complaints in the same area (last 30 days) → historical feature.
 4. Backend → `ml-service /prioritize` → Critical / High / Medium / Low.
 5. Auto-routed to the team for that category; citizen notified; staff notified if High or Critical.

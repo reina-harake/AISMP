@@ -436,6 +436,84 @@ test('chatbot: Beirut complaints are not refused because of everyday words; outs
   assert.ok(jounieh.messages.some((m) => OUTSIDE_RE.test(m)), 'Jounieh is still outside Beirut');
 });
 
+// ------------------------------------------------------------------ meaningless text, small talk, review routing
+const fileComplaint = (token, text, extra = {}) => call('POST', '/complaints', {
+  token, body: { title: text.slice(0, 200), description: text, area: 'Achrafieh', ...extra },
+});
+
+test('complaints: meaningless text and small talk are refused with a clear message, nothing is saved', async () => {
+  const count = async () => (await call('GET', '/complaints', { token: tok.rami })).body.total;
+  const before = await count();
+  for (const text of [
+    'asdkjh qwe zxcmn', 'aaaaaaaaaaaa', '12345 67890', 'test test test test', 'qwertyuiop asdfghjkl', 'fjdksla fjdksla',
+    'hhhhhhh jjjjjj', 'lorem ipsum dolor sit amet', 'blah blah blah blah',
+    'I love Beirut', 'hello how are you', 'good morning everyone', 'thank you very much', 'what a beautiful day today', 'who are you',
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 400, `should be refused: ${text}`);
+    assert.equal(r.body.error, 'Validation failed');
+    const d = r.body.details?.[0];
+    assert.equal(d?.field, 'description', text);
+    assert.match(d.message, /describe the problem in words|does not look like a problem report/, text);
+  }
+  assert.equal(await count(), before, 'no complaint was created');
+
+  // the message is in the citizen's language
+  const layla = (await call('POST', '/auth/login', { body: { email: 'layla@example.com', password: 'Password123' } })).body.token;
+  const ar = await fileComplaint(layla, 'aaaaaaaaaaaa');
+  assert.equal(ar.status, 400);
+  assert.match(ar.body.details[0].message, /اكتب المشكلة/);
+
+  // the chatbot refuses the same texts instead of filing them
+  const chat = await call('POST', '/chat', { token: tok.rami, body: { action: 'submit_complaint', text: 'thank you very much', area: 'Achrafieh', lang: 'en' } });
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.intent, 'not_a_complaint');
+  assert.match(chat.body.messages[0], /does not look like a problem report/);
+});
+
+test('complaints: real complaints in every category are accepted and routed (en / ar / arabizi)', async () => {
+  for (const [text, category] of [
+    ['Big pothole on the main road near the school', 'road_damage'],
+    ['fi jora kbire bel tari2 2eddem el madrase', 'road_damage'],
+    ['The street light in front of my house has been off for a week', 'street_lighting'],
+    ['الكهربا مقطوعة من مبارح بكل البناية', 'electricity'],
+    ['Water pipe burst and it is flooding the street', 'water'],
+    ['الزبالة مكدسة من اسبوع وما حدا شالها', 'waste'],
+    ['Loud music every night from the pub until 3am', 'noise'],
+    ['Someone is building an extra floor without a permit', 'illegal_construction'],
+    ['Cars parked on the sidewalk blocking wheelchairs', 'parking'],
+    ['Stray dogs attacking children near the park', 'stray_animals'],
+    ['The public garden benches are broken', 'public_spaces'],
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, `${text}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.complaint.category, category, text);
+  }
+});
+
+test('complaints: gas and unsure complaints are accepted and sent to General Services for review', async () => {
+  for (const text of [
+    'Gas leak smell in the building', 'There is a strong smell of gas in our street',
+    'ريحة غاز قوية بالبناية', 'fi ri7et ghaz 2awiye bel binaye', "Fuite de gaz dans l'immeuble",
+  ]) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, text);
+    const c = r.body.complaint;
+    assert.equal(c.category, 'other', `${text}: not routed to an unrelated team`);
+    assert.ok(['high', 'critical'].includes(c.priority), `${text}: a gas leak is urgent (got ${c.priority})`);
+    assert.equal(r.body.ai.classification.review_reason, 'gas');
+    const d = await call('GET', `/complaints/${c.complaint_id}`, { token: tok.rami });
+    assert.equal(d.body.complaint.department_category, 'other', 'General Services');
+  }
+  // real complaints the model is unsure about (held-out examples it misclassifies): accepted, a person decides
+  for (const text of ['sakkaro el darj el 3am w 3emlouh parking ilon, mamnou3', 'fi jerdhen? la2 sraser bel binaye kella, baddna rash']) {
+    const r = await fileComplaint(tok.rami, text);
+    assert.equal(r.status, 201, `${text} must not be refused`);
+    assert.equal(r.body.complaint.category, 'other', text);
+    assert.equal(r.body.complaint.category_source, 'ai');
+  }
+});
+
 // ------------------------------------------------------------------ contact details + password reset
 test('public contact details come from one place (website + chatbot)', async () => {
   const m = await call('GET', '/municipality');
