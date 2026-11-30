@@ -5,7 +5,7 @@ const { query, transaction } = require('../config/db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { evidenceUpload, uploadPath } = require('../middleware/upload');
-const { asyncHandler, notFound, forbidden, badRequest } = require('../utils/httpError');
+const { asyncHandler, notFound, forbidden, badRequest, HttpError } = require('../utils/httpError');
 const {
   CATEGORIES, PRIORITIES, COMPLAINT_STATUSES, COMPLAINT_TRANSITIONS, POINTS, levelInfo, PRIORITY_RANK_SQL,
 } = require('../utils/constants');
@@ -213,31 +213,43 @@ router.patch(
   validate(idParam, 'params'),
   validate(statusSchema),
   asyncHandler(async (req, res) => {
-    const c = await loadComplaintForUser(req.params.id, req.user);
     const { status, note } = req.body;
     const invalid = status === 'rejected' && req.body.invalid === true;
 
-    if (!COMPLAINT_TRANSITIONS[c.status].includes(status)) {
-      throw badRequest(`Cannot move complaint from "${c.status}" to "${status}"`, {
-        allowed: COMPLAINT_TRANSITIONS[c.status],
-      });
-    }
-    // An employee moving an unassigned complaint to "assigned" takes it on themselves.
-    // Admins must pick someone (PATCH /api/complaints/:id/assign).
-    const selfAssign = status === 'assigned' && !c.assigned_employee_id && req.user.role === 'employee';
-    if (status === 'assigned' && !c.assigned_employee_id && !selfAssign) {
-      throw badRequest('Assign an employee first (PATCH /api/complaints/:id/assign)');
-    }
-    if (status === 'rejected' && !note) {
-      throw badRequest('A note explaining the rejection is required');
-    }
-
+    // Everything below runs in ONE transaction on a LOCKED copy of the complaint: simultaneous requests
+    // for the same complaint wait here for the first one to commit, then see its new status. So a
+    // transition (and the points it awards or deducts) happens exactly once, and if any step fails,
+    // status, history, points and notifications are all rolled back together.
     const updated = await transaction(async (db) => {
-      await db.query(
-        `UPDATE complaints SET status = ?, resolved_at = IF(? = 'resolved', NOW(), resolved_at),
-                assigned_employee_id = COALESCE(?, assigned_employee_id) WHERE complaint_id = ?`,
-        [status, status, selfAssign ? req.user.employee_id : null, c.complaint_id]
+      const scope = scopeFor(req.user);
+      const [c] = await db.query(
+        `SELECT c.* FROM complaints c WHERE c.complaint_id = ? AND ${scope.sql} FOR UPDATE`,
+        [req.params.id, ...scope.params]
       );
+      if (!c) throw notFound('Complaint');
+
+      if (!COMPLAINT_TRANSITIONS[c.status].includes(status)) {
+        throw badRequest(`Cannot move complaint from "${c.status}" to "${status}"`, {
+          allowed: COMPLAINT_TRANSITIONS[c.status],
+        });
+      }
+      // An employee moving an unassigned complaint to "assigned" takes it on themselves.
+      // Admins must pick someone (PATCH /api/complaints/:id/assign).
+      const selfAssign = status === 'assigned' && !c.assigned_employee_id && req.user.role === 'employee';
+      if (status === 'assigned' && !c.assigned_employee_id && !selfAssign) {
+        throw badRequest('Assign an employee first (PATCH /api/complaints/:id/assign)');
+      }
+      if (status === 'rejected' && !note) {
+        throw badRequest('A note explaining the rejection is required');
+      }
+
+      // Conditional on the status checked above (second safeguard on top of the row lock)
+      const result = await db.query(
+        `UPDATE complaints SET status = ?, resolved_at = IF(? = 'resolved', NOW(), resolved_at),
+                assigned_employee_id = COALESCE(?, assigned_employee_id) WHERE complaint_id = ? AND status = ?`,
+        [status, status, selfAssign ? req.user.employee_id : null, c.complaint_id, c.status]
+      );
+      if (result.affectedRows !== 1) throw new HttpError(409, 'The complaint was changed at the same time, please reload it');
       await db.query(
         'INSERT INTO complaint_status_history (complaint_id, status, note, changed_by) VALUES (?,?,?,?)',
         [c.complaint_id, status,
