@@ -92,9 +92,9 @@ The municipality's address, phone, map link and opening hours live in **one file
 2. The backend emails a one-time link (`/reset-password?token=…`), valid for **1 hour**, in the user's language. The answer is the same whether or not the email has an account, so the form can't be used to discover accounts. Only a SHA-256 hash of the token is stored (`password_resets` table); a new request cancels older links; at most 5 requests per 15 minutes.
 3. The link opens a page to type the new password twice.
 
-**Email setup.** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` and `APP_URL` (the website's public address) in `.env`. Without `SMTP_HOST`, no email is sent: the link is printed in the backend log (`docker compose logs backend`), and a **development** server also shows it on screen so the feature can be demonstrated.
+**Email setup.** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` and `APP_URL` (the website's public address) in `.env`. Without `SMTP_HOST`, no email is sent and the reset link is never shown or logged. The user still sees the usual "if an account exists, a link has been sent" message. If the email server fails, the user sees that same message and only the error code is logged.
 
-> **Before hosting this anywhere public:** the backend image runs with `NODE_ENV=development`, which shows reset links on screen when no email server is set. That would let anyone reset anyone's password. Configure SMTP **and** set `NODE_ENV=production` (which also requires a real `JWT_SECRET`).
+**Demonstrating it without an email server (local only):** set `NODE_ENV=development` **and** `DEV_SHOW_RESET_LINK=true` in `.env`. The link is then shown on screen and printed in the backend log (`docker compose logs backend`). In production (`NODE_ENV=production`, the default) this option is ignored, because it would let anyone reset anyone's password.
 
 ## How a complaint flows
 

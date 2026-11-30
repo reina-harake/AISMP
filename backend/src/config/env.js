@@ -28,6 +28,14 @@ const env = {
   },
 };
 
+// Development convenience only: when no email server is configured, return the password reset link
+// in the API response (and print it in the log) so the feature can be demonstrated.
+// Must be enabled explicitly and is always off in production.
+env.devShowResetLink = env.nodeEnv !== 'production' && process.env.DEV_SHOW_RESET_LINK === 'true';
+if (env.nodeEnv === 'production' && process.env.DEV_SHOW_RESET_LINK === 'true') {
+  console.warn('[config] DEV_SHOW_RESET_LINK is ignored in production');
+}
+
 if (env.nodeEnv === 'production' && env.jwtSecret === 'change_me_in_production') {
   throw new Error('JWT_SECRET must be set in production');
 }

@@ -188,14 +188,20 @@ router.post('/forgot-password', forgotLimiter, validate(z.object({ email: z.stri
 
     const link = `${env.appUrl}/reset-password?token=${token}`;
     const tpl = RESET_MAIL[user.language] || RESET_MAIL.en;
-    const sent = await sendMail({
-      to: user.email,
-      subject: tpl.subject,
-      text: tpl.body.replace('{name}', user.name.split(' ')[0]).replace('{link}', link),
-    });
-    // Development without an email server: return the link so the feature can be demonstrated.
-    // Never in production (it would let anyone reset anyone's password).
-    if (!sent && env.nodeEnv !== 'production') return res.json({ message: SENT_MSG, dev_reset_link: link });
+    let sent = false;
+    try {
+      sent = await sendMail({
+        to: user.email,
+        subject: tpl.subject,
+        text: tpl.body.replace('{name}', user.name.split(' ')[0]).replace('{link}', link),
+      });
+    } catch (err) {
+      // Same answer as for an unknown email, so a mail failure doesn't reveal that the account exists
+      console.error('[mail] password reset email failed:', err.code || err.message);
+    }
+    // Development without an email server, explicitly enabled (DEV_SHOW_RESET_LINK=true): return the
+    // link so the feature can be demonstrated. Never in production (anyone could reset anyone's password).
+    if (!sent && env.devShowResetLink) return res.json({ message: SENT_MSG, dev_reset_link: link });
     res.json({ message: SENT_MSG });
   }));
 

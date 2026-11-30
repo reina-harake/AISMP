@@ -421,8 +421,10 @@ test('public contact details come from one place (website + chatbot)', async () 
   assert.ok(bot.body.buttons.some((b) => b.href === `tel:${m.body.phone_intl}`));
 });
 
-// Runs against a development server without SMTP, which returns the link (dev_reset_link) instead of emailing it.
-test('forgot password: one-time link, same answer for unknown emails', async () => {
+// The full flow needs the link: it runs against a development server without SMTP and with
+// DEV_SHOW_RESET_LINK=true, which returns the link (dev_reset_link) instead of emailing it.
+// Against any other server the link is (correctly) never returned and the rest of the test is skipped.
+test('forgot password: one-time link, same answer for unknown emails', async (t) => {
   const email = `reset${Date.now()}@example.com`;
   assert.equal((await call('POST', '/auth/register', { form: regForm(person(email)) })).status, 201);
 
@@ -430,6 +432,11 @@ test('forgot password: one-time link, same answer for unknown emails', async () 
   const known = await call('POST', '/auth/forgot-password', { body: { email } });
   assert.equal(unknown.status, 200);
   assert.equal(known.body.message, unknown.body.message, 'no hint whether the account exists');
+  assert.equal(unknown.body.dev_reset_link, undefined, 'never a link for an unknown email');
+  if (!known.body.dev_reset_link) {
+    t.skip('server does not return reset links (production, SMTP configured, or DEV_SHOW_RESET_LINK off)');
+    return;
+  }
   const token = new URL(known.body.dev_reset_link).searchParams.get('token');
   assert.match(token, /^[a-f0-9]{64}$/);
 
