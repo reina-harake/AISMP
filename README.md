@@ -19,9 +19,14 @@ Citizens report problems (roads, street lighting, electricity, water, waste, noi
 Needs Docker Desktop (running).
 
 ```bash
-cp .env.example .env        # change JWT_SECRET before any real deployment
+cp .env.example .env        # then fill in the empty values (see below)
 docker compose up --build
 ```
+
+**`.env` is required.** Docker Compose refuses to start without `DB_ROOT_PASSWORD`, `DB_PASSWORD` and `JWT_SECRET`. Generate each one with `openssl rand -hex 32`. With `NODE_ENV=production` (the default), the backend also refuses to start with weak or example values. The database passwords only take effect when the database is created for the first time.
+
+- **Local demo:** additionally set `NODE_ENV=development`, `SEED_DEMO=true` and `DEV_SHOW_RESET_LINK=true` (demo accounts, sample complaints, reset links on screen).
+- **Real deployment:** keep `NODE_ENV=production`, set `ADMIN_EMAIL` / `ADMIN_PASSWORD` for the first admin (see Accounts below), and configure SMTP.
 
 The first build takes about 15 minutes (it trains the AI models inside the image). Later builds are cached: editing the API or the chatbot rules retrains nothing, and editing the chatbot's example phrases (`ml-service/training/intents_*.py`) retrains only the chatbot model. Then open:
 
@@ -31,7 +36,7 @@ The first build takes about 15 minutes (it trains the AI models inside the image
 
 Stop with Ctrl+C. Start again later with `docker compose up`.
 **Reset all data** (needed once after updating from an older version of this project, because the database schema changed): `docker compose down -v`, then `docker compose up --build`.
-**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db mysql -uaismp -paismp_pass aismp < database/migrations/006_password_resets.sql`.
+**Updating an existing database instead** (keeps your data): run the new files in `database/migrations/` once, e.g. `docker compose exec -T db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' < database/migrations/006_password_resets.sql` (the password is read inside the container, never typed on the command line).
 
 ### Accounts
 
